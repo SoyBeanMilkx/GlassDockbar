@@ -1,0 +1,33 @@
+#pragma once
+#include "window/PopupAnchor.h"
+
+#include "module/xaml/MaterialSurface.h"
+#include "module/xaml/PanelChild.h"
+#include "module/xaml/SizeObserver.h"
+#include <Settings.h>
+
+namespace glass {
+
+class DockSurface {
+  public:
+    ~DockSurface();
+    explicit DockSurface(std::function<void()> invalidate = {});
+    DockSurface(const DockSurface &) = delete;
+    DockSurface &operator=(const DockSurface &) = delete;
+    HRESULT Apply(const Element &parent, const Element &tray, const Settings &settings, double height);
+    HRESULT Restore();
+    void Anchor(const Element &button);
+
+  private:
+    PanelChild m_surface;
+    PanelChild m_separator;
+    SizeObserver m_size;
+    MaterialSurface m_material;
+    window::PopupAnchor m_anchor;
+    std::function<void()> m_invalidate;
+    double m_height = -1;
+    bool m_liquid = false;
+    bool m_materialFailed = false;
+};
+
+} // namespace glass

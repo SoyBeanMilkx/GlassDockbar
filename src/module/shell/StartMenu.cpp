@@ -1,0 +1,114 @@
+#include "StartMenu.h"
+#include "utils/Logging.h"
+#include <commctrl.h>
+
+namespace glass {
+
+bool StartMenu::IsRootType(std::wstring_view type) {
+    return type == L"StartMenu.StartBlendedFlexFrame";
+}
+
+StartMenu::StartMenu(ElementRegistry& elements, std::function<void()> invalidate)
+    : m_elements(elements), m_invalidate(std::move(invalidate)) {
+    m_subscription = elements.Subscribe([this](auto change, const auto& element) {
+        if (change != ElementChange::Removing)
+            return;
+        m_properties.Retire(element);
+        if (m_surface && element.Id() == m_panel.Id())
+            m_surface->Retire(element);
+    });
+}
+
+StartMenu::~StartMenu() {
+    m_elements.Unsubscribe(m_subscription);
+    HRESULT hr = Restore();
+    if (FAILED(hr))
+        Log(L"Cannot restore Start menu", hr);
+}
+
+HRESULT StartMenu::Attach(const Element& frame, const Element& panel) {
+    HRESULT hr = ResolveXamlHost(m_elements, frame, m_host);
+    if (hr != S_OK)
+        return hr;
+    if (!SetWindowSubclass(m_host.window, WindowProc, reinterpret_cast<UINT_PTR>(this),
+                           reinterpret_cast<DWORD_PTR>(this)))
+        return E_FAIL;
+    m_panel = panel;
+    m_surface = std::make_unique<PopupGlass>(panel, m_invalidate);
+    Log(L"Start menu host attached");
+    return S_OK;
+}
+
+HRESULT StartMenu::Apply(const Settings& settings) {
+    HRESULT hr = m_properties.RestoreRetired();
+    if (FAILED(hr))
+        return hr;
+    auto frames = m_elements.Find({L"StartMenu.StartBlendedFlexFrame", L""});
+    if (frames.empty())
+        return Restore();
+    auto panels = m_elements.Find({L"Windows.UI.Xaml.Controls.Grid", L"MainMenu", frames.front().Id()});
+    if (panels.empty())
+        return Restore();
+    if (m_panel.Id() != panels.front().Id() || !m_host.window) {
+        hr = Restore();
+        if (SUCCEEDED(hr))
+            hr = Attach(frames.front(), panels.front());
+        if (hr != S_OK)
+            return hr;
+    }
+    auto style = material::PopupStyle();
+    style.blurRadius = 8;
+    hr = m_surface->Apply(m_host.window, m_host.island, settings.cornerRadius, {}, style);
+    if (FAILED(hr))
+        return hr;
+    for (auto name : {L"AcrylicBorder", L"AcrylicOverlay"}) {
+        for (const auto& border : m_elements.Find({L"Windows.UI.Xaml.Controls.Border", name, m_panel.Id()})) {
+            hr = m_properties.Ensure(border, L"Border.Background", L"Transparent");
+            if (SUCCEEDED(hr))
+                hr = m_properties.Ensure(border, L"Border.BorderBrush", L"Transparent");
+            if (FAILED(hr))
+                return hr;
+        }
+    }
+    for (const auto& search : m_elements.Find({L"StartMenu.SearchBoxToggleButton", L"", m_panel.Id()})) {
+        for (const auto& border :
+             m_elements.Find({L"Windows.UI.Xaml.Controls.Border", L"BorderElement", search.Id()})) {
+            hr = m_properties.Ensure(border, L"UIElement.Opacity", L"0.25");
+            if (FAILED(hr))
+                return hr;
+        }
+    }
+    return S_OK;
+}
+
+HRESULT StartMenu::Restore() {
+    auto surface = std::move(m_surface);
+    surface.reset();
+    HRESULT hr = m_properties.RestoreAll();
+    if (m_host.window)
+        RemoveWindowSubclass(m_host.window, WindowProc, reinterpret_cast<UINT_PTR>(this));
+    m_host = {};
+    m_panel = {};
+    return hr;
+}
+
+LRESULT CALLBACK StartMenu::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+                                       UINT_PTR subclass, DWORD_PTR data) {
+    auto* self = reinterpret_cast<StartMenu*>(data);
+    LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, WindowProc, subclass);
+        self->m_host = {};
+    }
+    if (message == WM_SHOWWINDOW || message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED ||
+        message == WM_NCDESTROY) {
+        try {
+            self->m_invalidate();
+        } catch (...) {
+            Log(L"Cannot update Start menu", E_FAIL);
+        }
+    }
+    return result;
+}
+
+}
