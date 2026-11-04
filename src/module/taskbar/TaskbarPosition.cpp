@@ -1,10 +1,16 @@
 #include "TaskbarPosition.h"
 #include "utils/Logging.h"
+#include <algorithm>
 #include <cmath>
 #include <commctrl.h>
 
 namespace glass {
 namespace {
+
+UINT RegionMessage() {
+    static UINT message = RegisterWindowMessageW(L"GlassDockbar.TaskbarRegion");
+    return message;
+}
 
 bool MonitorBounds(HWND window, RECT& bounds) {
     MONITORINFO monitor{sizeof(monitor), {}, {}, 0};
@@ -24,7 +30,7 @@ TaskbarPosition::~TaskbarPosition() {
     }
 }
 
-HRESULT TaskbarPosition::Apply(double lift) {
+HRESULT TaskbarPosition::Apply(double bottomDistance, double height) {
     struct Enumeration {
         std::vector<HWND> windows;
         HRESULT result = S_OK;
@@ -59,7 +65,23 @@ HRESULT TaskbarPosition::Apply(double lift) {
             }
         }
         if (!state) {
-            auto window = std::make_unique<Window>(Window{handle});
+            auto window = std::make_unique<Window>(handle);
+            RECT bounds{};
+            if (!GetWindowRect(handle, &bounds))
+                return HRESULT_FROM_WIN32(GetLastError());
+            window->nativeHeight = (bounds.bottom - bounds.top) * 96.0 / GetDpiForWindow(handle);
+            window->nativeRegion = CreateRectRgn(0, 0, 0, 0);
+            if (!window->nativeRegion)
+                return E_OUTOFMEMORY;
+            int kind = GetWindowRgn(handle, window->nativeRegion);
+            if (kind == ERROR) {
+                DeleteObject(window->nativeRegion);
+                window->nativeRegion = nullptr;
+            } else {
+                RECT region{}, full{0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top};
+                GetRgnBox(window->nativeRegion, &region);
+                window->fullNativeRegion = kind == SIMPLEREGION && EqualRect(&region, &full);
+            }
             state = window.get();
             m_windows.push_back(std::move(window));
             if (!SetWindowSubclass(handle, WindowProc, reinterpret_cast<UINT_PTR>(this),
@@ -68,14 +90,20 @@ HRESULT TaskbarPosition::Apply(double lift) {
                 return E_FAIL;
             }
         }
-        int offset = static_cast<int>(std::lround(lift * GetDpiForWindow(handle) / 96.0));
+        int offset = static_cast<int>(std::lround(bottomDistance * GetDpiForWindow(handle) / 96.0));
         int previousOffset = state->offset;
+        int previousHeight = state->height;
         state->offset = offset;
+        state->height = static_cast<int>(std::lround(height * GetDpiForWindow(handle) / 96.0));
         HRESULT hr = Reposition(*state, previousOffset);
         if (FAILED(hr)) {
             state->offset = previousOffset;
+            state->height = previousHeight;
             return hr;
         }
+        hr = ScheduleRegion(*state, reinterpret_cast<UINT_PTR>(this));
+        if (FAILED(hr))
+            return hr;
     }
     return S_OK;
 }
@@ -92,46 +120,101 @@ HRESULT TaskbarPosition::Reposition(Window& state, int previousOffset) {
         std::abs(rect.bottom + previousOffset - monitor.bottom) > 2) {
         return S_OK;
     }
-    int top = monitor.bottom - (rect.bottom - rect.top) - state.offset;
-    if (rect.top == top) {
+    int top = monitor.bottom - state.height - state.offset;
+    if (rect.top == top && rect.bottom - rect.top == state.height) {
         return S_OK;
     }
     state.positioning = true;
-    BOOL moved = SetWindowPos(state.handle, nullptr, rect.left, top, 0, 0,
-                              SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    BOOL moved = SetWindowPos(state.handle, nullptr, rect.left, top, rect.right - rect.left, state.height,
+                              SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     state.positioning = false;
     return moved ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+HRESULT TaskbarPosition::ScheduleRegion(Window& state, UINT_PTR subclass) {
+    if (state.restoring || state.changingRegion || state.regionPending)
+        return S_OK;
+    UINT message = RegionMessage();
+    if (!message || !PostMessageW(state.handle, message, subclass, 0))
+        return HRESULT_FROM_WIN32(GetLastError());
+    state.regionPending = true;
+    return S_OK;
+}
+
+HRESULT TaskbarPosition::ExpandRegion(Window& state) {
+    if (state.restoring || state.positioning || state.changingRegion || !IsWindowVisible(state.handle))
+        return S_OK;
+    RECT bounds{}, monitor{}, clip{};
+    if (!GetWindowRect(state.handle, &bounds) || !MonitorBounds(state.handle, monitor))
+        return HRESULT_FROM_WIN32(GetLastError());
+    // Leave native auto-hide and intentionally empty regions alone.
+    if (std::abs(bounds.bottom + state.offset - monitor.bottom) > 2)
+        return S_OK;
+    int kind = GetWindowRgnBox(state.handle, &clip);
+    RECT full{0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top};
+    if (kind == NULLREGION || kind == ERROR)
+        return S_OK;
+    HRGN region = CreateRectRgnIndirect(&full);
+    if (!region)
+        return E_OUTOFMEMORY;
+    HRGN current = CreateRectRgn(0, 0, 0, 0);
+    bool unchanged = current && GetWindowRgn(state.handle, current) != ERROR && EqualRgn(region, current);
+    if (current)
+        DeleteObject(current);
+    if (unchanged) {
+        DeleteObject(region);
+        return S_OK;
+    }
+    // SetWindowRgn sends position messages too; suppress our own reentrant adjustments.
+    state.changingRegion = true;
+    BOOL changed = SetWindowRgn(state.handle, region, TRUE);
+    state.changingRegion = false;
+    if (!changed)
+        DeleteObject(region);
+    return changed ? S_OK : E_FAIL;
 }
 
 LRESULT CALLBACK TaskbarPosition::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
                                              UINT_PTR subclass, DWORD_PTR data) {
     auto& state = *reinterpret_cast<Window*>(data);
-    if (message == WM_WINDOWPOSCHANGING && state.offset) {
+    if (message == RegionMessage() && wParam == subclass) {
+        state.regionPending = false;
+        HRESULT hr = ExpandRegion(state);
+        if (FAILED(hr))
+            Log(L"Cannot expand taskbar region", hr);
+        return 0;
+    }
+    if (message == WM_WINDOWPOSCHANGING && !state.restoring) {
         const auto requested = *reinterpret_cast<WINDOWPOS*>(lParam);
         LRESULT result = DefSubclassProc(window, message, wParam, lParam);
         auto& position = *reinterpret_cast<WINDOWPOS*>(lParam);
+        if (state.changingRegion) {
+            position.flags |= SWP_NOMOVE | SWP_NOSIZE;
+            return result;
+        }
         RECT rect{}, monitor{};
-        if ((!(position.flags & SWP_NOMOVE) || !(requested.flags & SWP_NOMOVE)) &&
-            GetWindowRect(window, &rect) && MonitorBounds(window, monitor)) {
+        if (GetWindowRect(window, &rect) && MonitorBounds(window, monitor)) {
             int height = position.flags & SWP_NOSIZE ? rect.bottom - rect.top : position.cy;
             int bottom = (position.flags & SWP_NOMOVE ? rect.top : position.y) + height;
-            int requestedBottom = requested.y + height;
+            int requestedHeight = requested.flags & SWP_NOSIZE ? rect.bottom - rect.top : requested.cy;
+            int requestedBottom = (requested.flags & SWP_NOMOVE ? rect.top : requested.y) + requestedHeight;
             if (std::abs(bottom - monitor.bottom) <= 2 ||
                 std::abs(bottom + state.offset - monitor.bottom) <= 2 ||
-                (!(requested.flags & SWP_NOMOVE) &&
-                 (std::abs(requestedBottom - monitor.bottom) <= 2 ||
-                  std::abs(requestedBottom + state.offset - monitor.bottom) <= 2))) {
-                position.flags &= ~SWP_NOMOVE;
-                if (!(requested.flags & SWP_NOMOVE)) {
-                    position.x = requested.x;
-                }
-                position.y = monitor.bottom - height - (state.restoring ? 0 : state.offset);
+                std::abs(requestedBottom - monitor.bottom) <= 2 ||
+                std::abs(requestedBottom + state.offset - monitor.bottom) <= 2) {
+                position.x = requested.flags & SWP_NOMOVE ? rect.left : requested.x;
+                position.cx = requested.flags & SWP_NOSIZE ? rect.right - rect.left : requested.cx;
+                position.cy = state.height;
+                position.y = monitor.bottom - state.height - state.offset;
+                position.flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
             }
         }
         return result;
     } else if (message == WM_WINDOWPOSCHANGED) {
         LRESULT result = DefSubclassProc(window, message, wParam, lParam);
         HRESULT hr = Reposition(state, state.offset);
+        if (SUCCEEDED(hr))
+            hr = ScheduleRegion(state, subclass);
         if (FAILED(hr)) {
             Log(L"Cannot maintain taskbar position", hr);
         }
@@ -151,11 +234,23 @@ HRESULT TaskbarPosition::Restore() {
         }
         HWND window = state->handle;
         RECT rect{}, monitor{};
-        if (state->offset && GetWindowRect(window, &rect) && MonitorBounds(window, monitor) &&
-            std::abs(rect.bottom + state->offset - monitor.bottom) <= 2) {
+        if (GetWindowRect(window, &rect) && MonitorBounds(window, monitor)) {
+            int height = static_cast<int>(std::lround(state->nativeHeight * GetDpiForWindow(window) / 96.0));
+            bool docked = std::abs(rect.bottom + state->offset - monitor.bottom) <= 2 ||
+                          std::abs(rect.bottom - monitor.bottom) <= 2;
             state->restoring = true;
-            BOOL moved = SetWindowPos(window, nullptr, rect.left, rect.top + state->offset, 0, 0,
-                                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            BOOL moved = SetWindowPos(window, nullptr, rect.left, docked ? monitor.bottom - height : rect.top,
+                                      rect.right - rect.left, height,
+                                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            if (moved && !state->regionRestored) {
+                if (state->fullNativeRegion)
+                    SetRectRgn(state->nativeRegion, 0, 0, rect.right - rect.left, height);
+                moved = SetWindowRgn(window, state->nativeRegion, TRUE);
+                if (moved) {
+                    state->nativeRegion = nullptr; // Ownership passes to Windows.
+                    state->regionRestored = true;
+                }
+            }
             state->restoring = false;
             if (!moved) {
                 result = HRESULT_FROM_WIN32(GetLastError());

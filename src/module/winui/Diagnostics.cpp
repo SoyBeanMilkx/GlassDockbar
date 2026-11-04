@@ -1,12 +1,15 @@
 #include "Diagnostics.h"
 #include "utils/Logging.h"
+#include <ExplorerProtocol.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
+#include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <ocidl.h>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,34 +17,150 @@
 
 namespace glass::winui {
 using Microsoft::WRL::ComPtr;
-std::atomic<unsigned> xamlUsers{0};
-CLSID tapId{};
-WatcherFactory watcherFactory = nullptr;
-std::atomic<unsigned> connectionGeneration{0};
-std::mutex connectionMutex;
-std::mutex sessionMutex;
+namespace {
+struct Client {
+    WatcherFactory factory;
+    DWORD thread;
+    unsigned users = 1;
+    std::atomic<bool> active{true};
+};
+std::mutex clientsMutex, workMutex;
+std::vector<std::shared_ptr<Client>> clients;
+std::deque<std::function<void()>> work;
+bool working = false;
+std::atomic<bool> pending{false};
+
+auto Clients() {
+    std::lock_guard lock(clientsMutex);
+    return clients;
+}
+
+class Watchers final : public IVisualTreeServiceCallback2 {
+public:
+    Watchers(IVisualTreeService2* tree, const std::vector<std::shared_ptr<Client>>& clients) {
+        for (auto& client : clients) {
+            ComPtr<IVisualTreeServiceCallback2> watcher;
+            watcher.Attach(client->factory(tree));
+            m_entries.push_back({client, std::move(watcher)});
+        }
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** value) override {
+        if (!value)
+            return E_POINTER;
+        *value = nullptr;
+        if (id != IID_IUnknown && id != __uuidof(IVisualTreeServiceCallback) &&
+            id != __uuidof(IVisualTreeServiceCallback2))
+            return E_NOINTERFACE;
+        *value = static_cast<IVisualTreeServiceCallback2*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return ++m_refs;
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        auto refs = --m_refs;
+        if (!refs)
+            delete this;
+        return refs;
+    }
+    HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation relation, VisualElement element,
+                                                 VisualMutationType mutation) override {
+        for (auto& entry : m_entries)
+            if (Active(entry))
+                entry.watcher->OnVisualTreeChange(relation, element, mutation);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnElementStateChanged(InstanceHandle element, VisualElementState state,
+                                                    LPCWSTR context) override {
+        for (auto& entry : m_entries)
+            if (Active(entry))
+                entry.watcher->OnElementStateChanged(element, state, context);
+        return S_OK;
+    }
+
+private:
+    struct Entry {
+        std::shared_ptr<Client> client;
+        ComPtr<IVisualTreeServiceCallback2> watcher;
+    };
+    static bool Active(const Entry& entry) {
+        return entry.watcher && entry.client->active.load() && entry.client->thread == GetCurrentThreadId();
+    }
+    std::atomic<ULONG> m_refs{1};
+    std::vector<Entry> m_entries;
+};
+
 struct XamlSession {
     ComPtr<IVisualTreeService2> tree;
     ComPtr<IVisualTreeServiceCallback2> watcher;
+    std::vector<std::shared_ptr<Client>> clients;
 };
 std::vector<XamlSession> sessions;
 
 void Background(std::function<void()> action) {
-    std::thread([action = std::move(action)]() mutable {
+    std::lock_guard lock(workMutex);
+    work.push_back(std::move(action));
+    if (working)
+        return;
+    working = true;
+    std::thread([] {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(hr)) {
             Log(L"WinUI COM worker initialization", hr);
+            std::lock_guard lock(workMutex);
+            work.clear();
+            working = false;
+            pending = false;
             return;
         }
-        try {
-            action();
-        } catch (...) {
-            Log(L"WinUI COM worker failed", E_FAIL);
+        for (;;) {
+            std::function<void()> action;
+            {
+                std::lock_guard lock(workMutex);
+                if (work.empty()) {
+                    working = false;
+                    break;
+                }
+                action = std::move(work.front());
+                work.pop_front();
+            }
+            try {
+                action();
+            } catch (...) {
+                Log(L"WinUI COM worker failed", E_FAIL);
+            }
         }
-        // Release captured COM interfaces while this worker's apartment is still alive.
-        action = {};
         CoUninitialize();
     }).detach();
+}
+
+void Reconcile() {
+    auto active = Clients();
+    for (auto& session : sessions) {
+        if (session.clients == active)
+            continue;
+        if (session.watcher) {
+            HRESULT hr = session.tree->UnadviseVisualTreeChange(session.watcher.Get());
+            Log(L"WinUI shared observation stopped", hr);
+            if (FAILED(hr))
+                continue;
+            session.watcher.Reset();
+            session.clients.clear();
+        }
+        if (active.empty())
+            continue;
+        ComPtr<IVisualTreeServiceCallback2> watcher;
+        watcher.Attach(new Watchers(session.tree.Get(), active));
+        HRESULT hr = session.tree->AdviseVisualTreeChange(watcher.Get());
+        Log(L"WinUI shared observation started", hr);
+        if (SUCCEEDED(hr)) {
+            session.watcher = std::move(watcher);
+            session.clients = active;
+        } else {
+            session.tree->UnadviseVisualTreeChange(watcher.Get());
+        }
+    }
 }
 
 class XamlTap final : public IObjectWithSite {
@@ -81,20 +200,10 @@ public:
             if (FAILED(hr))
                 return hr;
             Background([tree] {
-                ComPtr<IVisualTreeServiceCallback2> watcher;
-                watcher.Attach(watcherFactory(tree.Get()));
-                HRESULT hr = tree->AdviseVisualTreeChange(watcher.Get());
-                bool retained = false;
-                if (SUCCEEDED(hr)) {
-                    std::lock_guard lock(sessionMutex);
-                    if (xamlUsers.load()) {
-                        sessions.push_back({tree, watcher});
-                        retained = true;
-                    }
-                }
-                if (SUCCEEDED(hr) && !retained)
-                    tree->UnadviseVisualTreeChange(watcher.Get());
-                Log(L"WinUI observation started", hr);
+                if (std::none_of(sessions.begin(), sessions.end(),
+                                 [&](auto& session) { return session.tree == tree; }))
+                    sessions.push_back({tree, {}, {}});
+                Reconcile();
             });
             return S_OK;
         } catch (...) {
@@ -149,91 +258,79 @@ private:
     std::atomic<ULONG> m_refs{1};
 };
 
-void Connect(HMODULE module, REFCLSID tap, WatcherFactory factory) {
-    static std::once_flag initialized;
-    std::call_once(initialized, [&] {
-        tapId = tap;
-        watcherFactory = factory;
-    });
-    if (xamlUsers.fetch_add(1) == 0)
-        ++connectionGeneration;
+void Discover(HMODULE module) {
+    static bool attached = false;
+    if (attached || Clients().empty())
+        return;
+    auto runtime = GetModuleHandleW(L"Microsoft.Internal.FrameworkUdk.dll");
+    if (!runtime)
+        return;
+    auto initialize = std::bit_cast<decltype(&InitializeXamlDiagnosticsEx)>(
+        GetProcAddress(runtime, "InitializeXamlDiagnosticsEx"));
+    wchar_t path[MAX_PATH]{};
+    if (!initialize || !GetModuleFileNameW(module, path, MAX_PATH))
+        return;
+    for (unsigned i = 1; i <= 10000; ++i) {
+        if (Clients().empty())
+            break;
+        auto name = L"WinUIVisualDiagConnection" + std::to_wstring(i);
+        HRESULT hr = initialize(name.c_str(), GetCurrentProcessId(), L"", path, explorer::TapClsid, nullptr);
+        if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND))
+            continue;
+        Log(L"WinUI connection", hr);
+        attached = SUCCEEDED(hr);
+        break;
+    }
+}
+}
+
+HRESULT Connect(HMODULE module, WatcherFactory factory) {
+    if (!factory)
+        return E_INVALIDARG;
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            reinterpret_cast<LPCWSTR>(&Connect), &pinned))
+        return HRESULT_FROM_WIN32(GetLastError());
+    {
+        std::lock_guard lock(clientsMutex);
+        auto found = std::find_if(clients.begin(), clients.end(), [&](auto& client) {
+            return client->factory == factory && client->thread == GetCurrentThreadId();
+        });
+        if (found != clients.end()) {
+            ++(*found)->users;
+        } else {
+            auto client = std::make_shared<Client>();
+            client->factory = factory;
+            client->thread = GetCurrentThreadId();
+            clients.push_back(std::move(client));
+        }
+    }
+    Background(Reconcile);
     Refresh(module);
+    return S_OK;
 }
 
 void Refresh(HMODULE module) {
-    static std::atomic<bool> pending = false;
     if (pending.exchange(true))
         return;
-    static std::set<unsigned> attached;
-    static unsigned attachedGeneration = 0;
-    static bool blocked = false;
     Background([module] {
-        struct Reset {
-            ~Reset() {
-                pending = false;
-            }
-        } reset;
-        std::lock_guard connectionLock(connectionMutex);
-        if (!xamlUsers.load())
-            return;
-        unsigned generation = connectionGeneration.load();
-        if (attachedGeneration != generation) {
-            attached.clear();
-            attachedGeneration = generation;
-            blocked = false;
-        }
-        if (blocked)
-            return;
-        auto runtime = GetModuleHandleW(L"Microsoft.Internal.FrameworkUdk.dll");
-        if (!runtime)
-            return;
-        auto initialize = std::bit_cast<decltype(&InitializeXamlDiagnosticsEx)>(
-            GetProcAddress(runtime, "InitializeXamlDiagnosticsEx"));
-        wchar_t path[MAX_PATH]{};
-        if (!initialize || !GetModuleFileNameW(module, path, MAX_PATH))
-            return;
-        unsigned missing = 0;
-        bool found = false;
-        for (unsigned i = 1; i <= 10000 && (!found || missing < 256); ++i) {
-            if (!xamlUsers.load() || generation != connectionGeneration.load())
-                break;
-            if (attached.contains(i)) {
-                found = true;
-                missing = 0;
-                continue;
-            }
-            auto name = L"WinUIVisualDiagConnection" + std::to_wstring(i);
-            HRESULT hr = initialize(name.c_str(), GetCurrentProcessId(), L"", path, tapId, nullptr);
-            if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
-                ++missing;
-                continue;
-            }
-            Log(L"WinUI connection", hr);
-            if (FAILED(hr)) {
-                blocked = true;
-                break;
-            }
-            attached.insert(i);
-            found = true;
-            missing = 0;
-        }
+        pending = false;
+        Discover(module);
+        Reconcile();
     });
 }
 
-void Disconnect() {
-
-    if (xamlUsers.fetch_sub(1) != 1)
-        return;
-    std::vector<XamlSession> previous;
+void Disconnect(WatcherFactory factory) {
     {
-        std::lock_guard lock(sessionMutex);
-        previous.swap(sessions);
+        std::lock_guard lock(clientsMutex);
+        std::erase_if(clients, [&](auto& client) {
+            if (client->factory != factory || client->thread != GetCurrentThreadId() || --client->users)
+                return false;
+            client->active = false;
+            return true;
+        });
     }
-    Background([previous = std::move(previous)] {
-        for (const auto& session : previous) {
-            Log(L"WinUI observation stopped", session.tree->UnadviseVisualTreeChange(session.watcher.Get()));
-        }
-    });
+    Background(Reconcile);
 }
 }
 
@@ -241,7 +338,7 @@ HRESULT glass::winui::ClassObject(REFCLSID clsid, REFIID id, void** value) {
     if (!value)
         return E_POINTER;
     *value = nullptr;
-    if (clsid != tapId)
+    if (clsid != explorer::TapClsid)
         return CLASS_E_CLASSNOTAVAILABLE;
     auto* factory = new (std::nothrow) XamlFactory;
     if (!factory)
@@ -249,4 +346,15 @@ HRESULT glass::winui::ClassObject(REFCLSID clsid, REFIID id, void** value) {
     HRESULT hr = factory->QueryInterface(id, value);
     factory->Release();
     return hr;
+}
+
+extern "C" __declspec(dllexport) HRESULT GlassConnectXaml(HMODULE module,
+                                                          glass::winui::WatcherFactory factory) {
+    return glass::winui::Connect(module, factory);
+}
+extern "C" __declspec(dllexport) void GlassDisconnectXaml(glass::winui::WatcherFactory factory) {
+    glass::winui::Disconnect(factory);
+}
+extern "C" __declspec(dllexport) void GlassRefreshXaml(HMODULE module) {
+    glass::winui::Refresh(module);
 }

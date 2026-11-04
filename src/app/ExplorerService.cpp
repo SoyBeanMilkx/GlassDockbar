@@ -35,8 +35,9 @@ ExplorerService::~ExplorerService() {
     Stop();
 }
 
-HRESULT ExplorerService::Start(const std::filesystem::path& path, const GlassSettings& glass) {
-    if (!glass.IsValid())
+HRESULT ExplorerService::Start(const std::filesystem::path& path, const GlassSettings& glass,
+                               const CornerSettings& corners) {
+    if (!glass.IsValid() || !corners.IsValid())
         return E_INVALIDARG;
     Stop();
     Handle stop(CreateEventW(nullptr, TRUE, FALSE, StopName().c_str()));
@@ -49,21 +50,24 @@ HRESULT ExplorerService::Start(const std::filesystem::path& path, const GlassSet
         return restored;
     std::filesystem::path staged;
     HRESULT prepared = PrepareModuleFile(GetCurrentProcessId(), path, staged);
-    if (FAILED(prepared))
+    if (FAILED(prepared)) {
+        Log(L"Explorer module preparation failed: " + path.wstring(), prepared);
         return prepared;
+    }
     HMODULE module = LoadLibraryW(staged.c_str());
     auto hook = module ? std::bit_cast<HOOKPROC>(GetProcAddress(module, "ExplorerHook")) : nullptr;
     if (!hook) {
         HRESULT hr = HRESULT_FROM_WIN32(GetLastError());
         if (module)
             FreeLibrary(module);
+        Log(L"Explorer module loading failed: " + staged.wstring(), hr);
         return hr;
     }
     try {
-        m_thread = std::thread([module, hook, glass, event = stop.Get()] {
+        m_thread = std::thread([module, hook, glass, corners, event = stop.Get()] {
             HRESULT hr = E_FAIL;
             try {
-                hr = WatchExplorer(module, hook, event, glass);
+                hr = WatchExplorer(module, hook, event, glass, corners);
             } catch (...) {
                 Log(L"Explorer service failed", E_FAIL);
             }

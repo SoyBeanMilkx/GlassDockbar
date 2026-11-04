@@ -1,4 +1,5 @@
 #include "NotificationCenter.h"
+#include "material/Appearance.h"
 #include "utils/Logging.h"
 #include <commctrl.h>
 #include <unordered_set>
@@ -10,7 +11,8 @@ std::wstring BackgroundProperty(const ElementInfo& info) {
     if (info.type == L"Windows.UI.Xaml.Controls.ScrollViewer" &&
         (info.name == L"CalendarControlScrollViewer" || info.name == L"ListContent"))
         return L"Control.Background";
-    if (info.type == L"Windows.UI.Xaml.Controls.Border" && info.name == L"CalendarHeaderMinimizedOverlay")
+    if (info.type == L"Windows.UI.Xaml.Controls.Border" &&
+        (info.name == L"CalendarHeaderMinimizedOverlay" || info.name == L"RootGridBorder"))
         return L"Border.Background";
     if (info.type == L"Windows.UI.Xaml.Controls.Grid" && info.name == L"FocusGrid")
         return L"Grid.Background";
@@ -24,7 +26,8 @@ bool NotificationCenter::IsRootType(std::wstring_view type) {
 }
 
 NotificationCenter::NotificationCenter(ElementRegistry& elements, std::function<void()> invalidate)
-    : m_elements(elements), m_invalidate(std::move(invalidate)) {
+    : m_elements(elements), m_invalidate(std::move(invalidate)),
+      m_placement(m_invalidate, PopupPlacement::Placement::ScreenRight) {
     m_subscription = elements.Subscribe([this](auto change, const auto& element) {
         if (change != ElementChange::Removing)
             return;
@@ -54,7 +57,7 @@ HRESULT NotificationCenter::Attach(const Element& page) {
     return m_size.Attach(page, m_invalidate);
 }
 
-HRESULT NotificationCenter::Apply(const Settings& settings) {
+HRESULT NotificationCenter::Apply(const Settings&, bool glass) {
     HRESULT result = m_properties.RestoreRetired();
     if (FAILED(result))
         return result;
@@ -76,6 +79,33 @@ HRESULT NotificationCenter::Apply(const Settings& settings) {
             break;
         }
     }
+    ElementBounds visible{};
+    for (auto name : {L"NotificationCenterGrid", L"CalendarCenterGrid"}) {
+        for (const auto& panel : m_elements.Find({L"Windows.UI.Xaml.Controls.Grid", name, m_page.Id()})) {
+            ElementBounds local;
+            if (root.Id() && SUCCEEDED(m_elements.LayoutBounds(panel, local)) && local.height > 0) {
+                if (visible.height == 0)
+                    visible = local;
+                else {
+                    double right = std::max(visible.x + visible.width, local.x + local.width);
+                    visible.x = std::min(visible.x, local.x);
+                    visible.width = right - visible.x;
+                    double bottom = std::max(visible.y + visible.height, local.y + local.height);
+                    visible.y = std::min(visible.y, local.y);
+                    visible.height = bottom - visible.y;
+                }
+            }
+        }
+    }
+    if (root.Id()) {
+        result = m_placement.Apply(m_host, root, visible);
+        if (FAILED(result))
+            return result;
+    }
+    if (!glass) {
+        m_surfaces.clear();
+        return m_properties.RestoreAll();
+    }
     std::unordered_set<ElementId> active;
     for (const auto& element : m_elements.Find({L"", L"", m_page.Id()})) {
         ElementInfo info;
@@ -84,6 +114,12 @@ HRESULT NotificationCenter::Apply(const Settings& settings) {
         auto property = BackgroundProperty(info);
         if (!property.empty()) {
             HRESULT hr = m_properties.Ensure(element, property, L"Transparent");
+            if (SUCCEEDED(hr) && info.name == L"RootGridBorder")
+                hr = m_properties.Ensure(element, L"Border.BorderBrush", L"Transparent");
+            if (SUCCEEDED(hr) && info.name == L"RootGridBorder")
+                hr =
+                    m_properties.Ensure(element, L"Border.CornerRadius",
+                                        std::to_wstring(material::CornerRadius(SurfaceCorner::Notification)));
             if (FAILED(hr))
                 result = hr;
         }
@@ -94,14 +130,12 @@ HRESULT NotificationCenter::Apply(const Settings& settings) {
         auto& surface = m_surfaces[info.id];
         if (!surface)
             surface = std::make_unique<PopupGlass>(element, m_invalidate);
-        ElementBounds local, page;
-        HRESULT hr = root.Id() ? element.Bounds(local, root) : E_PENDING;
-        if (SUCCEEDED(hr))
-            hr = m_page.Bounds(page);
+        ElementBounds local;
+        HRESULT hr = m_elements.LayoutBounds(element, local);
         if (SUCCEEDED(hr)) {
-            local.x += page.x;
-            local.y += page.y;
-            hr = surface->Apply(m_host.window, m_host.island, settings.cornerRadius, local);
+            hr = surface->Apply(m_host.window, m_host.island,
+                                material::CornerRadius(SurfaceCorner::Notification), local,
+                                material::PopupStyle(GlassComponent::Notification));
         }
         if (FAILED(hr))
             result = hr;
@@ -111,6 +145,7 @@ HRESULT NotificationCenter::Apply(const Settings& settings) {
 }
 
 HRESULT NotificationCenter::Restore() {
+    HRESULT placement = m_placement.Restore();
     m_size.Reset();
     decltype(m_surfaces) retired;
     retired.swap(m_surfaces);
@@ -120,7 +155,7 @@ HRESULT NotificationCenter::Restore() {
         RemoveWindowSubclass(m_host.window, WindowProc, reinterpret_cast<UINT_PTR>(this));
     m_host = {};
     m_page = {};
-    return hr;
+    return FAILED(placement) ? placement : hr;
 }
 
 LRESULT CALLBACK NotificationCenter::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,

@@ -1,4 +1,5 @@
 #include "WindowPolicy.h"
+#include "PopupAnchor.h"
 #include <cwchar>
 #include <dwmapi.h>
 #include <iterator>
@@ -49,6 +50,23 @@ bool IsFullscreen(HWND window, const RECT& monitor) {
 }
 
 LayerTarget ResolveDockLayer(HWND foreground, HMONITOR monitor, MaximizeMode mode) {
+    struct Overlay {
+        HMONITOR monitor;
+        HWND window = nullptr;
+    } overlay{monitor};
+    EnumWindows(
+        [](HWND window, LPARAM context) -> BOOL {
+            auto& overlay = *reinterpret_cast<Overlay*>(context);
+            if (GetPropW(window, ScreenPanelOverlay) && Visible(window) &&
+                MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == overlay.monitor) {
+                overlay.window = window;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&overlay));
+    if (overlay.window)
+        return {LayerPlacement::Behind, overlay.window, GetWindowThreadProcessId(overlay.window, nullptr)};
     if (!foreground || !Visible(foreground))
         return {};
     auto role = ClassifyWindow(foreground);
@@ -65,7 +83,8 @@ LayerTarget ResolveDockLayer(HWND foreground, HMONITOR monitor, MaximizeMode mod
 }
 
 HRESULT WindowLayer::Apply(HWND window, const LayerTarget& target) {
-    if (m_window == window && m_target == target)
+    if (m_window == window && m_target == target &&
+        (target.placement != LayerPlacement::Behind || !Above(window, target.window)))
         return S_FALSE;
     if (!IsWindow(window))
         return HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);

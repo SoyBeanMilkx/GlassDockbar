@@ -1,11 +1,13 @@
 #pragma once
 
+#include <GlassSettings.h>
 #include <array>
 #include <cmath>
 
 namespace glass::material {
 
 struct GlassStyle {
+    GlassComponent component = GlassComponent::Dock;
     float blurRadius = 1;
     float regionBlurRadius = 0;
     float refractionHeight = 18;
@@ -32,12 +34,13 @@ struct GlassStyle {
                 return false;
             }
         }
-        return within(blurRadius, 0, 128) && within(regionBlurRadius, 0, 128) &&
-               within(refractionHeight, 0.01f, 256) && within(refractionAmount, -256, 256) &&
-               within(depth, 0, 2) && within(dispersion, 0, 2) && within(contrast, -1, 1) &&
-               within(whitePoint, -1, 1) && within(saturation, 0, 3) && within(innerShadow, 0, 1) &&
-               within(rimGlow, 0, 1) && within(specular, 0, 1) && within(specularPower, 1, 128) &&
-               within(lightDirection[0], -1, 1) && within(lightDirection[1], -1, 1);
+        return component < GlassComponent::Count && within(blurRadius, 0, 128) &&
+               within(regionBlurRadius, 0, 128) && within(refractionHeight, 0.01f, 256) &&
+               within(refractionAmount, -256, 256) && within(depth, 0, 2) && within(dispersion, 0, 2) &&
+               within(contrast, -1, 1) && within(whitePoint, -1, 1) && within(saturation, 0, 3) &&
+               within(innerShadow, 0, 1) && within(rimGlow, 0, 1) && within(specular, 0, 1) &&
+               within(specularPower, 1, 128) && within(lightDirection[0], -1, 1) &&
+               within(lightDirection[1], -1, 1);
     }
 };
 

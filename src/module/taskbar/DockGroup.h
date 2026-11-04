@@ -17,13 +17,18 @@ public:
     void OnChanged(ElementChange change, const Element& element);
     HRESULT Apply(const Settings& settings);
     HRESULT Restore();
+    double Height() const {
+        return m_height;
+    }
     bool Contains(ElementId id) const {
-        return m_properties.Contains(id) || m_weather.Contains(id) || m_trayLayout.Contains(id);
+        return m_properties.Contains(id) || m_contentProperties.Contains(id) || m_weather.Contains(id) ||
+               m_trayLayout.Contains(id);
     }
 
 private:
     HRESULT Initialize();
     HRESULT Arrange();
+    HRESULT ScaleContent(const Element& element, ElementSize size, double scale);
     HRESULT Set(const Element& element, const std::wstring& property, const std::wstring& value,
                 bool objectValue = false);
     ElementRegistry& m_elements;
@@ -33,6 +38,7 @@ private:
     Element m_trayRoot;
     std::function<void()> m_invalidate;
     PropertyStore m_properties;
+    PropertyStore m_contentProperties;
     GridLayout m_parentLayout;
     TrayLayout m_trayLayout;
     DockSurface m_surface;
@@ -42,6 +48,8 @@ private:
     SizeObserver m_traySize;
     HRESULT m_weatherResult = S_OK;
     bool m_initialized = false;
+    double m_contentHeight = 48;
+    double m_height = 60;
 };
 
 }

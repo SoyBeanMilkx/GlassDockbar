@@ -5,10 +5,13 @@
 #include "app/MenuSession.h"
 #include "app/ModuleFile.h"
 #include "app/ModuleLoader.h"
+#include "app/ModuleUpdate.h"
 #include "app/ShellLifecycle.h"
 #include "app/ShellMonitor.h"
-#include "app/gui/SettingsWindow.h"
+#include "app/ReadySignal.h"
+#include "app/gui/settings/SettingsWindow.h"
 #include "utils/Logging.h"
+#include "utils/Paths.h"
 #include "utils/Pipe.h"
 #include <cstdio>
 #include <iostream>
@@ -22,7 +25,14 @@ HANDLE stopEvent = nullptr;
 
 bool Pending(HRESULT result) {
     return result == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || result == HRESULT_FROM_WIN32(ERROR_NOT_READY) ||
-           result == HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+           result == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || result == HRESULT_FROM_WIN32(ERROR_BUSY);
+}
+
+int FailureCode(HRESULT result) {
+    for (DWORD code : {ERROR_REVISION_MISMATCH, ERROR_SHARING_VIOLATION, ERROR_ACCESS_DENIED})
+        if (result == HRESULT_FROM_WIN32(code))
+            return static_cast<int>(code);
+    return 1;
 }
 
 BOOL WINAPI OnConsoleControl(DWORD control) {
@@ -47,22 +57,29 @@ int Run(int argc, wchar_t** argv) {
     std::wstring_view option = argc > 1 ? argv[1] : L"--enable";
     if (argc > 2 || option == L"--help") {
         std::wcout << L"GlassDockbar [--gui | --enable | --inspect | --disable | --status | --tree | "
-                      L"--verify | --help]\n"
+                      L"--verify | --update-modules | --help]\n"
                       L"Default: open settings. --enable runs the effects controller in the background.\n"
                       L"Settings: GlassDockbar.ini beside the executable.\n";
         return argc > 2 ? 1 : 0;
     }
+    if (option == L"--update-modules") {
+        HRESULT result = UpdateModules(ExecutableDirectory());
+        if (FAILED(result)) {
+            std::wcerr << L"Cannot update modules: " << ErrorText(result) << L'\n';
+            return HRESULT_FACILITY(result) == FACILITY_WIN32 ? HRESULT_CODE(result) : 1;
+        }
+        std::wcout << L"Modules updated.\n";
+        return 0;
+    }
     if (option == L"--verify") {
-        for (int id : {IDR_MINHOOK_LICENSE, IDR_GLASS_LICENSE}) {
-            HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
-            if (!resource || !SizeofResource(nullptr, resource)) {
-                std::wcerr << L"Bundled license is missing.\n";
-                return 1;
-            }
+        HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_MINHOOK_LICENSE), RT_RCDATA);
+        if (!resource || !SizeofResource(nullptr, resource)) {
+            std::wcerr << L"Bundled license is missing.\n";
+            return 1;
         }
         auto directory = ExecutableDirectory();
-        for (const auto* name :
-             {L"GlassDockbar.Hook.dll", L"GlassExplorer.Hook.dll", L"GlassMenu.Hook.dll"}) {
+        for (const auto& module : BundledModules) {
+            const auto* name = module.name;
             std::filesystem::path cached;
             HRESULT hr = PrepareModuleFile(GetCurrentProcessId(), directory / name, cached);
             if (FAILED(hr)) {
@@ -121,8 +138,11 @@ int Run(int argc, wchar_t** argv) {
                    hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
                    hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         };
-        if (request.command == Command::Disable && absent(result))
-            result = S_OK;
+        if (absent(result)) {
+            Handle controller(OpenMutexW(SYNCHRONIZE, FALSE, SessionObjectName(L"App").c_str()));
+            if (request.command == Command::Disable || (request.command == Command::Status && controller))
+                result = S_OK;
+        }
         for (DWORD host : ShellHosts()) {
             if (request.command == Command::Disable)
                 WakeShellHost(host);
@@ -145,7 +165,8 @@ int Run(int argc, wchar_t** argv) {
         std::wcout << L"Explorer glass service: " << (ExplorerService::IsRunning() ? L"running" : L"stopped")
                    << L'\n';
         if (request.command == Command::Dump) {
-            std::wcout << L"Tree files: %LOCALAPPDATA%\\GlassDockbar\\tree-" << processId << L"-*.json\n";
+            std::wcout << L"Tree files: " << LogDirectory().c_str() << L"\\tree-" << processId
+                       << L"-*.json\n";
         }
         return FAILED(cleanup) ? 1 : 0;
     }
@@ -154,6 +175,7 @@ int Run(int argc, wchar_t** argv) {
         std::wcerr << L"GlassDockbar is already running. Stop it with --disable before restarting.\n";
         return 1;
     }
+    ReadySignal ready(option == L"--enable");
     Handle stopped(CreateEventW(nullptr, TRUE, FALSE, SessionObjectName(L"Stop").c_str()));
     if (!stopped) {
         return 1;
@@ -163,12 +185,32 @@ int Run(int argc, wchar_t** argv) {
     SetConsoleCtrlHandler(OnConsoleControl, TRUE);
     auto directory = ExecutableDirectory();
     auto settings = LoadSettings(directory / L"GlassDockbar.ini");
+    if (option == L"--enable" && !settings.HasEffects()) {
+        std::wcout << L"No effects selected.\n";
+        return 0;
+    }
+    bool dockEnabled = option == L"--inspect" || settings.dockEnabled;
+    for (const auto& module : BundledModules) {
+        bool needed = module.resource == IDR_DOCK_MODULE ? dockEnabled || settings.shellGlass
+                      : module.resource == IDR_EXPLORER_MODULE
+                          ? settings.explorerGlass || settings.contextMenuGlass
+                          : settings.contextMenuGlass;
+        if (!needed)
+            continue;
+        std::filesystem::path target;
+        HRESULT hr = PrepareModuleFile(GetCurrentProcessId(), directory / module.name, target);
+        if (FAILED(hr)) {
+            std::wcerr << L"Cannot prepare " << module.name << L": " << ErrorText(hr) << L'\n';
+            return FailureCode(hr);
+        }
+    }
     ExplorerService explorerService;
     if (option == L"--enable" && settings.explorerGlass) {
-        HRESULT hr = explorerService.Start(directory / L"GlassExplorer.Hook.dll", settings.glass);
+        HRESULT hr = explorerService.Start(directory / ExplorerModuleName,
+                                           settings.glass[GlassComponent::Explorer], settings.corners);
         if (FAILED(hr)) {
             std::wcerr << L"Cannot enable Explorer glass: " << ErrorText(hr) << L'\n';
-            return 1;
+            return FailureCode(hr);
         }
     }
     window::DesktopLayout desktop;
@@ -177,10 +219,16 @@ int Run(int argc, wchar_t** argv) {
     request.command = option == L"--inspect" ? Command::Observe : Command::Enable;
     request.settings = settings.dock;
     request.glass = settings.glass;
+    request.corners = settings.corners;
+    request.flags = (settings.shellGlass ? ShellGlass : 0) | (settings.dockEnabled ? DockEffect : 0);
     ShellMonitor shell;
-    HRESULT shellResult = shell.Start(directory / L"GlassDockbar.Hook.dll", request);
-    if (FAILED(shellResult))
+    HRESULT shellResult =
+        dockEnabled || settings.shellGlass ? shell.Start(directory / DockModuleName, request) : S_OK;
+    if (FAILED(shellResult)) {
         std::wcerr << L"Cannot monitor shell panels: " << ErrorText(shellResult) << L'\n';
+        return FailureCode(shellResult);
+    }
+    HRESULT startupResult = S_OK;
     std::wcout << L"GlassDockbar starting. Ctrl+C or --disable restores the taskbar.\n";
     while (WaitForSingleObject(stopped.Get(), 0) != WAIT_OBJECT_0) {
         processId = FindExplorer();
@@ -191,10 +239,10 @@ int Run(int argc, wchar_t** argv) {
         auto explorer = OpenExplorer(processId);
         HRESULT result = explorer ? S_OK : HRESULT_FROM_WIN32(GetLastError());
         Response response;
-        if (explorer) {
+        if (explorer && dockEnabled) {
             ULONGLONG deadline = GetTickCount64() + 15000;
             do {
-                result = EnsureModule(processId, directory / L"GlassDockbar.Hook.dll", stopped.Get());
+                result = EnsureModule(processId, directory / DockModuleName, stopped.Get());
                 if (SUCCEEDED(result)) {
                     result = Exchange(processId, request, response);
                 }
@@ -224,15 +272,19 @@ int Run(int argc, wchar_t** argv) {
             disable.command = Command::Disable;
             Response restored;
             Exchange(processId, disable, restored);
-            return 1;
+            return FailureCode(result);
         }
         if (request.command == Command::Enable) {
             if (settings.contextMenuGlass) {
-                HRESULT hr = menus.Start(processId, directory / L"GlassMenu.Hook.dll", settings.glass);
-                if (FAILED(hr))
+                HRESULT hr = menus.Start(processId, directory / MenuModuleName,
+                                         settings.glass[GlassComponent::Menu], settings.corners);
+                if (FAILED(hr)) {
                     std::wcerr << L"Cannot enable desktop menu glass: " << ErrorText(hr) << L'\n';
+                    startupResult = hr;
+                    break;
+                }
             }
-            result = desktop.Start(settings.desktop);
+            result = dockEnabled ? desktop.Start(settings.desktop) : S_OK;
             if (FAILED(result)) {
                 std::wcerr << L"Cannot configure maximized windows: " << ErrorText(result) << L'\n';
                 Request disable;
@@ -242,9 +294,11 @@ int Run(int argc, wchar_t** argv) {
             }
         }
         PrintStatus(response);
+        ready.Set(true);
         std::wcout << L"Ready.\n" << std::flush;
         HANDLE events[]{stopped.Get(), explorer.Get()};
         DWORD wait = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+        ready.Set(false);
         menus.Stop();
         result = desktop.Stop();
         if (FAILED(result))
@@ -260,7 +314,7 @@ int Run(int argc, wchar_t** argv) {
     explorerService.Stop();
     Response response;
     processId = FindExplorer();
-    HRESULT result = processId ? Exchange(processId, disable, response) : S_OK;
+    HRESULT result = processId && dockEnabled ? Exchange(processId, disable, response) : S_OK;
     shell.Stop();
     SetConsoleCtrlHandler(OnConsoleControl, FALSE);
     if (FAILED(result)) {
@@ -268,7 +322,7 @@ int Run(int argc, wchar_t** argv) {
         return 1;
     }
     std::wcout << L"Taskbar restored.\n";
-    return 0;
+    return FAILED(startupResult) ? FailureCode(startupResult) : 0;
 }
 
 } // namespace

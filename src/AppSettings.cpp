@@ -1,4 +1,5 @@
 #include "AppSettings.h"
+#include <algorithm>
 #include <cerrno>
 #include <cwchar>
 #include <stdexcept>
@@ -37,6 +38,37 @@ std::uint32_t ReadColor(const std::wstring& text, const char* error) {
     return std::stoul(text.substr(1), nullptr, 16);
 }
 
+bool ReadFeature(const std::filesystem::path& path, const wchar_t* key, bool fallback = true) {
+    auto value = Read(path, key, fallback ? L"1" : L"0", L"Features");
+    if (value != L"0" && value != L"1")
+        throw std::runtime_error("Feature switches must be 0 or 1");
+    return value == L"1";
+}
+
+GlassSettings ReadGlass(const std::filesystem::path& path, const wchar_t* section,
+                        GlassSettings fallback = {}) {
+    auto settings = fallback;
+    auto mask = Read(path, L"MaskColor", L"", section);
+    if (!mask.empty())
+        settings.maskColor =
+            mask == L"auto" ? GlassSettings::AutoColor : ReadColor(mask, "Invalid glass color");
+    auto number = [&](const wchar_t* key, double current, double low, double high, bool integral) {
+        double value = ReadNumber(path, key, std::to_wstring(current).c_str(), section);
+        if (!std::isfinite(value) || value < low || value > high || (integral && std::floor(value) != value))
+            throw std::runtime_error("Glass setting is outside the allowed range");
+        return value;
+    };
+    settings.maskOpacity = static_cast<float>(number(L"MaskOpacity", fallback.maskOpacity, 0, 1, false));
+    settings.blurRadius = static_cast<std::uint32_t>(
+        number(L"BlurRadius", fallback.blurRadius, 0, GlassSettings::MaxBlurRadius, true));
+    auto& tuning = settings.tuning;
+    tuning.refraction = static_cast<std::uint8_t>(number(L"Refraction", tuning.refraction, 0, 200, true));
+    tuning.edgeWidth = static_cast<std::uint8_t>(number(L"EdgeWidth", tuning.edgeWidth, 1, 200, true));
+    tuning.dispersion = static_cast<std::uint8_t>(number(L"Dispersion", tuning.dispersion, 0, 200, true));
+    tuning.lighting = static_cast<std::uint8_t>(number(L"Lighting", tuning.lighting, 0, 200, true));
+    return settings;
+}
+
 }
 
 std::filesystem::path ExecutableDirectory() {
@@ -51,27 +83,38 @@ std::filesystem::path ExecutableDirectory() {
 
 AppSettings LoadSettings(const std::filesystem::path& path) {
     AppSettings config;
-    auto mask = Read(path, L"MaskColor", L"auto", L"Glass");
-    if (mask != L"auto")
-        config.glass.maskColor = ReadColor(mask, "Glass.MaskColor must be auto or #RRGGBB");
-    double opacity = ReadNumber(path, L"MaskOpacity", L"0.08", L"Glass");
-    if (!std::isfinite(opacity) || opacity < 0 || opacity > 1)
-        throw std::runtime_error("Glass.MaskOpacity must be between 0 and 1");
-    config.glass.maskOpacity = static_cast<float>(opacity);
-    auto explorer = Read(path, L"ExplorerGlass", L"1", L"Features");
-    if (explorer != L"0" && explorer != L"1")
-        throw std::runtime_error("ExplorerGlass must be 0 or 1");
-    config.explorerGlass = explorer == L"1";
-    auto menu = Read(path, L"ContextMenuGlass", L"1", L"Features");
-    if (menu != L"0" && menu != L"1")
-        throw std::runtime_error("ContextMenuGlass must be 0 or 1");
-    config.contextMenuGlass = menu == L"1";
+    for (unsigned i = 0; i < CornerSettings::Keys.size(); ++i) {
+        double value = ReadNumber(path, CornerSettings::Keys[i], L"8", L"Corners");
+        if (!std::isfinite(value) || value < 0 || value > 48 || std::floor(value) != value)
+            throw std::runtime_error("Corner radius must be a whole number between 0 and 48 DIP");
+        config.corners.values[i] = static_cast<std::uint8_t>(value);
+    }
+    if (!config.corners.IsValid())
+        throw std::runtime_error("Explorer corner radius must be 0, 4 or 8 DIP");
+    // A legacy global appearance seeds each component once. Explicit component values win.
+    auto legacy = ReadGlass(path, L"Glass");
+    for (unsigned i = 0; i < SurfaceSettings::Keys.size(); ++i)
+        config.glass.values[i] =
+            ReadGlass(path, (std::wstring(L"Glass.") + SurfaceSettings::Keys[i]).c_str(), legacy);
+    config.dockEnabled = ReadFeature(path, L"DockEnabled");
+    // Preserve the old behavior until the new independent switch is explicitly saved.
+    config.shellGlass = ReadFeature(path, L"ShellGlass");
+    config.explorerGlass = ReadFeature(path, L"ExplorerGlass");
+    config.contextMenuGlass = ReadFeature(path, L"ContextMenuGlass");
     auto& settings = config.dock;
     settings.cornerRadius = ReadNumber(path, L"CornerRadius", L"18");
-    settings.bottomGap = ReadNumber(path, L"BottomGap", L"2");
-    settings.padding = ReadNumber(path, L"Padding", L"12");
+    settings.bottomDistance = Read(path, L"BottomDistance", L"").empty()
+                                  ? ReadNumber(path, L"BottomGap", L"2") + ReadNumber(path, L"Lift", L"10")
+                                  : ReadNumber(path, L"BottomDistance", L"12");
     settings.tintOpacity = ReadNumber(path, L"TintOpacity", L"0.35");
-    settings.lift = ReadNumber(path, L"Lift", L"10");
+    settings.width = ReadNumber(path, L"Width", L"0");
+    settings.height = ReadNumber(path, L"Height", L"60");
+    auto adaptive = Read(path, L"AdaptiveContent", L"0");
+    if (adaptive != L"0" && adaptive != L"1")
+        throw std::runtime_error("Dock.AdaptiveContent must be 0 or 1");
+    settings.adaptiveContent = adaptive == L"1";
+    if (std::isfinite(settings.height) && settings.height >= 0)
+        settings.height = std::max(settings.height, double(Settings::MinHeight));
     settings.tintColor = ReadColor(Read(path, L"TintColor", L"#202028"), "TintColor must be #RRGGBB");
     if (!settings.IsValid()) {
         throw std::runtime_error("Configuration value is outside the allowed range");
@@ -119,10 +162,16 @@ void SaveSettings(const std::filesystem::path& path, const AppSettings& settings
         return std::wstring(text);
     };
     const auto& dock = settings.dock;
+    for (unsigned i = 0; i < CornerSettings::Keys.size(); ++i)
+        number(L"Corners", CornerSettings::Keys[i], settings.corners.values[i]);
     number(L"Dock", L"CornerRadius", dock.cornerRadius);
-    number(L"Dock", L"BottomGap", dock.bottomGap);
-    number(L"Dock", L"Lift", dock.lift);
-    number(L"Dock", L"Padding", dock.padding);
+    number(L"Dock", L"BottomDistance", dock.bottomDistance);
+    number(L"Dock", L"Width", dock.width);
+    number(L"Dock", L"Height", dock.height);
+    number(L"Dock", L"AdaptiveContent", dock.adaptiveContent);
+    for (const auto* retired : {L"BottomGap", L"Lift", L"Padding"})
+        if (!WritePrivateProfileStringW(L"Dock", retired, nullptr, temporary))
+            throw std::system_error(GetLastError(), std::system_category(), "Migrate Dock configuration");
     number(L"Dock", L"WindowGap", settings.desktop.gap);
     number(L"Dock", L"TintOpacity", dock.tintOpacity);
     write(L"Dock", L"TintColor", color(dock.tintColor));
@@ -130,9 +179,26 @@ void SaveSettings(const std::filesystem::path& path, const AppSettings& settings
           settings.desktop.mode == window::MaximizeMode::CoverDock     ? L"cover"
           : settings.desktop.mode == window::MaximizeMode::OverlayDock ? L"overlay"
                                                                        : L"above");
-    write(L"Glass", L"MaskColor",
-          settings.glass.maskColor == GlassSettings::AutoColor ? L"auto" : color(settings.glass.maskColor));
-    number(L"Glass", L"MaskOpacity", settings.glass.maskOpacity);
+    for (unsigned i = 0; i < SurfaceSettings::Keys.size(); ++i) {
+        auto section = std::wstring(L"Glass.") + SurfaceSettings::Keys[i];
+        const auto& glass = settings.glass.values[i];
+        write(section.c_str(), L"MaskColor",
+              glass.maskColor == GlassSettings::AutoColor ? L"auto" : color(glass.maskColor));
+        number(section.c_str(), L"MaskOpacity", glass.maskOpacity);
+        number(section.c_str(), L"BlurRadius", glass.blurRadius);
+        number(section.c_str(), L"Refraction", glass.tuning.refraction);
+        number(section.c_str(), L"EdgeWidth", glass.tuning.edgeWidth);
+        number(section.c_str(), L"Dispersion", glass.tuning.dispersion);
+        number(section.c_str(), L"Lighting", glass.tuning.lighting);
+    }
+    for (const auto* key : {L"MaskColor", L"MaskOpacity", L"BlurRadius", L"Refraction", L"EdgeWidth",
+                            L"Dispersion", L"Lighting"})
+        if (!WritePrivateProfileStringW(L"Glass", key, nullptr, temporary))
+            throw std::system_error(GetLastError(), std::system_category(), "Migrate glass configuration");
+    write(L"Features", L"DockEnabled", settings.dockEnabled ? L"1" : L"0");
+    if (!WritePrivateProfileStringW(L"Features", L"IconMagnification", nullptr, temporary))
+        throw std::system_error(GetLastError(), std::system_category(), "Remove retired configuration");
+    write(L"Features", L"ShellGlass", settings.shellGlass ? L"1" : L"0");
     write(L"Features", L"ExplorerGlass", settings.explorerGlass ? L"1" : L"0");
     write(L"Features", L"ContextMenuGlass", settings.contextMenuGlass ? L"1" : L"0");
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, temporary);

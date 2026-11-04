@@ -1,0 +1,179 @@
+#include "ModuleUpdate.h"
+#include "BundleResources.h"
+#include "ModuleFile.h"
+#include "utils/Handle.h"
+#include "utils/Logging.h"
+#include <restartmanager.h>
+#include <vector>
+
+namespace glass {
+namespace {
+class RestartSession {
+public:
+    ~RestartSession() {
+        if (m_open) {
+            Restart();
+            RmEndSession(m_session);
+        }
+    }
+    HRESULT Open() {
+        wchar_t key[CCH_RM_SESSION_KEY + 1]{};
+        DWORD result = RmStartSession(&m_session, 0, key);
+        m_open = result == ERROR_SUCCESS;
+        return HRESULT_FROM_WIN32(result);
+    }
+    HRESULT Files(const std::filesystem::path& directory) {
+        std::vector<std::wstring> paths;
+        for (const auto& module : BundledModules) {
+            auto path = directory / L"lib" / module.name;
+            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
+                paths.push_back(path.wstring());
+        }
+        if (paths.empty())
+            return S_OK;
+        std::vector<const wchar_t*> names;
+        for (auto& path : paths)
+            names.push_back(path.c_str());
+        return HRESULT_FROM_WIN32(RmRegisterResources(m_session, static_cast<UINT>(names.size()),
+                                                      names.data(), 0, nullptr, 0, nullptr));
+    }
+    HRESULT Users(std::vector<RM_PROCESS_INFO>& users) const {
+        users.clear();
+        for (unsigned attempt = 0; attempt < 8; ++attempt) {
+            UINT needed = 0, count = static_cast<UINT>(users.size());
+            DWORD reasons = 0;
+            DWORD result =
+                RmGetList(m_session, &needed, &count, users.empty() ? nullptr : users.data(), &reasons);
+            if (result == ERROR_SUCCESS) {
+                users.resize(count);
+                return S_OK;
+            }
+            if (result != ERROR_MORE_DATA || needed > 4096)
+                return HRESULT_FROM_WIN32(result);
+            users.resize(needed);
+        }
+        return HRESULT_FROM_WIN32(ERROR_RETRY);
+    }
+    HRESULT Processes(const std::vector<RM_PROCESS_INFO>& users) {
+        std::vector<RM_UNIQUE_PROCESS> processes;
+        DWORD ownSession = 0;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &ownSession))
+            return HRESULT_FROM_WIN32(GetLastError());
+        for (const auto& user : users) {
+            if (user.Process.dwProcessId == GetCurrentProcessId() || user.ApplicationType == RmService ||
+                user.TSSessionId != ownSession)
+                return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            Handle process(OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                                       FALSE, user.Process.dwProcessId));
+            if (!process) {
+                DWORD error = GetLastError();
+                if (error == ERROR_INVALID_PARAMETER)
+                    continue;
+                return HRESULT_FROM_WIN32(error);
+            }
+            if (WaitForSingleObject(process.Get(), 0) == WAIT_OBJECT_0)
+                continue;
+            FILETIME started{}, exited{}, kernel{}, cpu{};
+            BOOL critical = FALSE;
+            if (!GetProcessTimes(process.Get(), &started, &exited, &kernel, &cpu) ||
+                !IsProcessCritical(process.Get(), &critical))
+                return HRESULT_FROM_WIN32(GetLastError());
+            if (CompareFileTime(&started, &user.Process.ProcessStartTime))
+                continue;
+            if (critical || user.ApplicationType == RmCritical)
+                return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            processes.push_back(user.Process);
+        }
+        m_registered = !processes.empty();
+        if (!m_registered)
+            return S_OK;
+        return HRESULT_FROM_WIN32(RmRegisterResources(
+            m_session, 0, nullptr, static_cast<UINT>(processes.size()), processes.data(), 0, nullptr));
+    }
+    HRESULT Shutdown() {
+        if (!m_registered)
+            return S_OK;
+        m_shutdown = true;
+        DWORD result = RmShutdown(m_session, RmForceShutdown, nullptr);
+        if (result == ERROR_FAIL_NOACTION_REBOOT || result == ERROR_FAIL_SHUTDOWN) {
+            UINT needed = 0, count = 0;
+            DWORD reasons = 0;
+            RmGetList(m_session, &needed, &count, nullptr, &reasons);
+            if (reasons & RmRebootReasonPermissionDenied)
+                result = ERROR_ACCESS_DENIED;
+        }
+        return HRESULT_FROM_WIN32(result);
+    }
+    HRESULT Restart() {
+        if (!m_shutdown)
+            return S_OK;
+        m_shutdown = false;
+        HRESULT result = HRESULT_FROM_WIN32(RmRestart(m_session, 0, nullptr));
+        Log(L"Restart module users", result);
+        return result;
+    }
+
+private:
+    DWORD m_session = 0;
+    bool m_open = false, m_shutdown = false, m_registered = false;
+};
+
+HRESULT FindUsers(const std::filesystem::path& directory, std::vector<RM_PROCESS_INFO>& users) {
+    RestartSession session;
+    HRESULT result = session.Open();
+    if (SUCCEEDED(result))
+        result = session.Files(directory);
+    if (SUCCEEDED(result))
+        result = session.Users(users);
+    return result;
+}
+}
+
+HRESULT DescribeModuleUsers(const std::filesystem::path& directory, std::wstring& description) {
+    description.clear();
+    std::vector<RM_PROCESS_INFO> users;
+    HRESULT result = FindUsers(directory, users);
+    if (SUCCEEDED(result))
+        for (const auto& user : users)
+            description += std::wstring(user.strAppName) + L" (PID " +
+                           std::to_wstring(user.Process.dwProcessId) + L")\n";
+    return result;
+}
+
+HRESULT UpdateModules(const std::filesystem::path& directory) {
+    for (const auto& module : BundledModules) {
+        FileDigest digest{};
+        HRESULT result = ModuleFileDigest(directory / module.name, digest);
+        if (FAILED(result))
+            return result;
+    }
+    std::vector<RM_PROCESS_INFO> users;
+    HRESULT result = FindUsers(directory, users);
+    if (FAILED(result))
+        return result;
+    RestartSession session;
+    if (!users.empty()) {
+        for (const auto& user : users)
+            Log(L"Update requires restart: " + std::wstring(user.strAppName) + L" (PID " +
+                std::to_wstring(user.Process.dwProcessId) + L")");
+        result = session.Open();
+        if (SUCCEEDED(result))
+            result = session.Processes(users);
+        if (SUCCEEDED(result))
+            result = session.Shutdown();
+        if (FAILED(result)) {
+            Log(L"Cannot stop module users", result);
+            return result;
+        }
+    }
+    for (const auto& module : BundledModules) {
+        std::filesystem::path target;
+        result = PrepareModuleFile(GetCurrentProcessId(), directory / module.name, target);
+        Log(L"Update module " + std::wstring(module.name), result);
+        if (FAILED(result))
+            break;
+    }
+    HRESULT restarted = session.Restart();
+    return FAILED(result) ? result : restarted;
+}
+}

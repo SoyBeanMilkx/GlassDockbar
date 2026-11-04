@@ -34,6 +34,7 @@ public:
     void Prune(bool all = true);
     void ReleaseRetired();
     Element Get(ElementId id) const;
+    HRESULT LayoutBounds(const Element& element, ElementBounds& bounds) const;
     std::vector<Element> Find(const ElementQuery& query = {}) const;
     std::vector<Element> Children(ElementId id) const;
     bool IsInScope(ElementId id) const;

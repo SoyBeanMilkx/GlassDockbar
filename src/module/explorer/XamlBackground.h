@@ -4,7 +4,7 @@
 #include <xamlom.h>
 
 namespace glass::explorer {
-void ConnectXaml(HMODULE module);
+HRESULT ConnectXaml(HMODULE module);
 void DisconnectXaml();
 void UpdateXamlBackground(bool enabled);
 void ClearXamlBackground();

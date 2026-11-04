@@ -1,4 +1,6 @@
 #include "SearchPanel.h"
+#include "material/Appearance.h"
+#include "material/SurfaceStyle.h"
 #include "utils/Logging.h"
 #include <commctrl.h>
 
@@ -27,9 +29,9 @@ bool SearchPanel::IsRootType(std::wstring_view type) {
     return type == L"Cortana.UI.Views.TaskbarSearchPage";
 }
 
-SearchPanel::SearchPanel(ElementRegistry &elements, std::function<void()> invalidate)
-    : m_elements(elements), m_invalidate(std::move(invalidate)) {
-    m_subscription = elements.Subscribe([this](auto change, const auto &element) {
+SearchPanel::SearchPanel(ElementRegistry& elements, std::function<void()> invalidate)
+    : m_elements(elements), m_invalidate(std::move(invalidate)), m_placement(m_invalidate) {
+    m_subscription = elements.Subscribe([this](auto change, const auto& element) {
         if (change != ElementChange::Removing)
             return;
         m_properties.Retire(element);
@@ -47,7 +49,7 @@ SearchPanel::~SearchPanel() {
         Log(L"Cannot restore search panel", hr);
 }
 
-HRESULT SearchPanel::Attach(const Element &page, const Element &panel) {
+HRESULT SearchPanel::Attach(const Element& page, const Element& panel) {
     HRESULT hr = ResolveXamlHost(m_elements, page, m_host);
     if (hr != S_OK)
         return hr;
@@ -60,8 +62,8 @@ HRESULT SearchPanel::Attach(const Element &page, const Element &panel) {
     return S_OK;
 }
 
-HRESULT SearchPanel::ApplyWeb(const Element &page) {
-    for (const auto &element : m_elements.Find({L"", L"", page.Id()})) {
+HRESULT SearchPanel::ApplyWeb(const Element& page) {
+    for (const auto& element : m_elements.Find({L"", L"", page.Id()})) {
         if (m_checked.contains(element.Id()))
             continue;
         ComPtr<IInspectable> object;
@@ -82,14 +84,14 @@ HRESULT SearchPanel::ApplyWeb(const Element &page) {
     return S_OK;
 }
 
-HRESULT SearchPanel::Apply(const Settings &settings) {
+HRESULT SearchPanel::Apply(const Settings&, bool glass) {
     HRESULT hr = m_properties.RestoreRetired();
     if (FAILED(hr))
         return hr;
     auto pages = m_elements.Find({L"Cortana.UI.Views.TaskbarSearchPage", L""});
     if (pages.empty())
         return Restore();
-    const auto &page = pages.front();
+    const auto& page = pages.front();
     auto panels = m_elements.Find({L"Windows.UI.Xaml.Controls.Grid", L"OuterBorderGrid", page.Id()});
     if (panels.empty())
         return Restore();
@@ -100,22 +102,34 @@ HRESULT SearchPanel::Apply(const Settings &settings) {
         if (hr != S_OK)
             return hr;
     }
-    auto style = material::PopupStyle();
-    style.blurRadius = 8;
-    hr = m_surface->Apply(m_host.window, m_host.island, settings.cornerRadius, {}, style);
+    ElementBounds bounds;
+    hr = m_elements.LayoutBounds(m_panel, bounds);
+    if (SUCCEEDED(hr))
+        hr = m_placement.Apply(m_host, m_panel, bounds);
     if (FAILED(hr))
         return hr;
-    for (const auto &name : {L"AppBorder", L"AccentAppBorder", L"LayerBorder", L"AccentLayerBorder"}) {
-        for (const auto &border : m_elements.Find({L"Windows.UI.Xaml.Controls.Border", name, m_panel.Id()})) {
+    if (!glass) {
+        m_surface->Restore();
+        return m_properties.RestoreAll();
+    }
+    auto style = material::ShellStyle(GlassComponent::Start);
+    double radius = material::CornerRadius(SurfaceCorner::Start);
+    hr = m_surface->Apply(m_host.window, m_host.island, radius, bounds, style);
+    if (FAILED(hr))
+        return hr;
+    for (const auto& name : {L"AppBorder", L"AccentAppBorder", L"LayerBorder", L"AccentLayerBorder"}) {
+        for (const auto& border : m_elements.Find({L"Windows.UI.Xaml.Controls.Border", name, m_panel.Id()})) {
             hr = m_properties.Ensure(border, L"Border.Background", L"Transparent");
             if (SUCCEEDED(hr))
                 hr = m_properties.Ensure(border, L"Border.BorderBrush", L"Transparent");
+            if (SUCCEEDED(hr))
+                hr = m_properties.Ensure(border, L"Border.CornerRadius", std::to_wstring(radius));
             if (FAILED(hr))
                 return hr;
         }
     }
-    for (const auto &name : {L"BorderGrid", L"QueryFormulationRoot", L"WebViewGrid"}) {
-        for (const auto &grid : m_elements.Find({L"Windows.UI.Xaml.Controls.Grid", name, page.Id()})) {
+    for (const auto& name : {L"BorderGrid", L"QueryFormulationRoot", L"WebViewGrid"}) {
+        for (const auto& grid : m_elements.Find({L"Windows.UI.Xaml.Controls.Grid", name, page.Id()})) {
             hr = m_properties.Ensure(grid, L"Grid.Background", L"Transparent");
             if (FAILED(hr))
                 return hr;
@@ -125,8 +139,8 @@ HRESULT SearchPanel::Apply(const Settings &settings) {
 }
 
 HRESULT SearchPanel::Restore() {
-    HRESULT result = S_OK;
-    for (auto &[id, web] : m_web) {
+    HRESULT result = m_placement.Restore();
+    for (auto& [id, web] : m_web) {
         HRESULT hr = web->Restore();
         if (FAILED(hr))
             result = hr;
@@ -146,7 +160,7 @@ HRESULT SearchPanel::Restore() {
 
 LRESULT CALLBACK SearchPanel::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
                                          UINT_PTR subclass, DWORD_PTR data) {
-    auto *self = reinterpret_cast<SearchPanel *>(data);
+    auto* self = reinterpret_cast<SearchPanel*>(data);
     LRESULT result = DefSubclassProc(window, message, wParam, lParam);
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, WindowProc, subclass);

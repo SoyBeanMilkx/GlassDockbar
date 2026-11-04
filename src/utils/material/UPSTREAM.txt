@@ -1,0 +1,6 @@
+Material Color Utilities
+https://github.com/material-foundation/material-color-utilities
+Commit: bd811e4ca2ab94c4ce3cadc89c19b1820b9704b3
+Subset: cpp/cam, cpp/quantize, cpp/score, cpp/utils
+Local adaptations: standard-library map/hex formatting instead of Abseil;
+per-call random generator for independent background extraction.

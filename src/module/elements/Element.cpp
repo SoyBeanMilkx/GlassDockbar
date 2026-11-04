@@ -1,5 +1,7 @@
 #include "Element.h"
 #include "module/xaml/XamlGeometry.h"
+#include <roapi.h>
+#include <winstring.h>
 
 namespace glass {
 
@@ -70,6 +72,26 @@ HRESULT Element::Size(ElementSize &size) const {
         hr = object->get_ActualWidth(&size.width);
     }
     return FAILED(hr) ? hr : object->get_ActualHeight(&size.height);
+}
+
+HRESULT Element::LayoutSize(ElementSize& size) const {
+    ComPtr<xaml::IFrameworkElement> element;
+    HRESULT hr = Resolve(xaml::FrameworkElementId, reinterpret_cast<void**>(element.GetAddressOf()));
+    constexpr wchar_t type[] = L"Windows.UI.Xaml.Controls.Primitives.LayoutInformation";
+    HSTRING_HEADER header{};
+    HSTRING name = nullptr;
+    if (SUCCEEDED(hr))
+        hr = WindowsCreateStringReference(type, std::size(type) - 1, &header, &name);
+    ComPtr<xaml::ILayoutInformationStatics> layout;
+    if (SUCCEEDED(hr))
+        hr = RoGetActivationFactory(name, xaml::LayoutInformationId,
+                                    reinterpret_cast<void**>(layout.GetAddressOf()));
+    xaml::Rect slot{};
+    if (SUCCEEDED(hr))
+        hr = layout->GetLayoutSlot(element.Get(), &slot);
+    if (SUCCEEDED(hr))
+        size = {slot.width, slot.height};
+    return hr;
 }
 
 HRESULT Element::Bounds(ElementBounds &bounds) const { return Bounds(bounds, {}); }

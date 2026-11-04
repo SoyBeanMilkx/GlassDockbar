@@ -22,6 +22,10 @@ endif()
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(project_options INTERFACE -mcrtdll=ucrt)
     target_link_options(project_options INTERFACE -mcrtdll=ucrt)
+    # Build time must not change module identity when the code is unchanged.
+    target_link_options(project_options INTERFACE "LINKER:--no-insert-timestamp")
+    target_link_options(project_options INTERFACE
+        "$<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:LINKER:--strip-all>")
 endif()
 
 add_library(minhook STATIC
@@ -36,13 +40,21 @@ if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 
 add_library(glass_utils STATIC
+    src/utils/Compression.cpp
     src/utils/FileHash.cpp
     src/utils/AppContainer.cpp
     src/utils/Logging.cpp
     src/utils/Pipe.cpp
+    src/utils/Paths.cpp
     src/window/PopupAnchor.cpp
 )
-target_link_libraries(glass_utils PUBLIC project_options PRIVATE advapi32)
+target_link_libraries(glass_utils PUBLIC project_options PRIVATE advapi32 cabinet)
+
+add_executable(PackModule PackModule.cpp)
+target_link_libraries(PackModule PRIVATE glass_utils)
+if(MINGW)
+    target_link_options(PackModule PRIVATE -municode)
+endif()
 
 add_executable(CompileShader CompileShader.cpp)
 target_link_libraries(CompileShader PRIVATE project_options d3dcompiler)
@@ -66,7 +78,6 @@ compile_shader(Glass.hlsl Blur ps_5_0 BlurShader)
 compile_shader(Backdrop.hlsl VS vs_5_0 BackdropVertexShader)
 compile_shader(Backdrop.hlsl PS ps_5_0 BackdropPixelShader)
 add_custom_target(glass_shaders DEPENDS ${GLASS_SHADERS})
-configure_file(src/material/shaders/LICENSE.txt LiquidGlass.LICENSE.txt COPYONLY)
 add_library(glass_material STATIC
     src/material/Appearance.cpp
     src/material/d3d11/Texture.cpp
@@ -93,7 +104,7 @@ target_link_libraries(glass_desktop PUBLIC glass_material glass_utils PRIVATE dx
 add_library(GlassMenuHook SHARED
     src/module/shell/MenuEntry.cpp
     src/module/shell/ContextMenus.cpp
-    src/module/winui/Diagnostics.cpp
+    src/module/winui/DiagnosticsClient.cpp
     src/module/winui/Element.cpp
     src/module/winui/MaterialSurface.cpp
     src/module/winui/SurfaceFrame.cpp
@@ -102,7 +113,7 @@ add_library(GlassMenuHook SHARED
     src/module/winui/CompositionBrush.cpp
     src/module/winui/PresentationGate.cpp
 )
-set_target_properties(GlassMenuHook PROPERTIES PREFIX "" OUTPUT_NAME "GlassMenu.Hook")
+set_target_properties(GlassMenuHook PROPERTIES PREFIX "" OUTPUT_NAME "glassMenu")
 target_link_libraries(GlassMenuHook PRIVATE glass_desktop comctl32 ole32 oleaut32 uuid runtimeobject)
 
 add_library(GlassExplorerHook SHARED
@@ -120,11 +131,11 @@ add_library(GlassExplorerHook SHARED
     src/module/winui/Diagnostics.cpp
     src/module/hooks/HookManager.cpp
 )
-set_target_properties(GlassExplorerHook PROPERTIES PREFIX "" OUTPUT_NAME "GlassExplorer.Hook")
+set_target_properties(GlassExplorerHook PROPERTIES PREFIX "" OUTPUT_NAME "glassExplorer")
 target_link_libraries(GlassExplorerHook PRIVATE glass_desktop glass_utils minhook comctl32 ole32 oleaut32 uuid uxtheme)
 add_library(glass_explorer_service STATIC src/app/ExplorerService.cpp src/app/ExplorerMonitor.cpp
-    src/app/ModuleFile.cpp)
-target_link_libraries(glass_explorer_service PUBLIC glass_utils)
+    src/app/ModuleFile.cpp src/app/ModuleUpdate.cpp)
+target_link_libraries(glass_explorer_service PUBLIC glass_utils PRIVATE rstrtmgr)
 add_executable(GlassExplorer src/app/ExplorerMain.cpp src/AppSettings.cpp)
 target_link_libraries(GlassExplorer PRIVATE glass_explorer_service)
 add_dependencies(GlassExplorer GlassExplorerHook)
@@ -132,16 +143,65 @@ if(MINGW)
     target_link_options(GlassExplorer PRIVATE -municode)
 endif()
 
-add_executable(GlassPreview WIN32 EXCLUDE_FROM_ALL src/preview/main.cpp)
-target_link_libraries(GlassPreview PRIVATE glass_material d3dcompiler dxgi)
+set(material_colors_root "${CMAKE_CURRENT_SOURCE_DIR}/src/utils/material")
+add_library(material_colors STATIC
+    ${material_colors_root}/cpp/cam/cam.cc
+    ${material_colors_root}/cpp/cam/hct.cc
+    ${material_colors_root}/cpp/cam/hct_solver.cc
+    ${material_colors_root}/cpp/cam/viewing_conditions.cc
+    ${material_colors_root}/cpp/quantize/celebi.cc
+    ${material_colors_root}/cpp/quantize/lab.cc
+    ${material_colors_root}/cpp/quantize/wsmeans.cc
+    ${material_colors_root}/cpp/quantize/wu.cc
+    ${material_colors_root}/cpp/score/score.cc
+    ${material_colors_root}/cpp/utils/utils.cc
+)
+target_include_directories(material_colors SYSTEM PUBLIC "${material_colors_root}")
 if(MINGW)
-    target_link_options(GlassPreview PRIVATE -municode)
+    target_compile_options(material_colors PRIVATE -mcrtdll=ucrt)
 endif()
 
+add_library(glass_gui STATIC
+    src/app/gui/AppIcon.cpp
+    src/app/gui/TitleBar.cpp
+    src/app/gui/settings/SettingsView.cpp
+    src/app/gui/settings/SettingsPages.cpp
+    src/app/gui/settings/SettingsDraft.cpp
+    src/app/gui/settings/SettingsForm.cpp
+    src/app/gui/theme/SettingsTheme.cpp
+    src/app/gui/theme/ThemePalette.cpp
+    src/app/gui/theme/WallpaperTheme.cpp
+    src/app/gui/theme/TextRenderer.cpp
+    src/app/gui/dialogs/ModalDialog.cpp
+    src/app/gui/dialogs/ColorDialog.cpp
+    src/app/gui/dialogs/LicenseDialog.cpp
+    src/app/gui/controls/ColorSpectrum.cpp
+    src/app/gui/controls/Label.cpp
+    src/app/gui/controls/Control.cpp
+    src/app/gui/controls/FrameClock.cpp
+    src/app/gui/controls/SwitchButton.cpp
+    src/app/gui/controls/Slider.cpp
+    src/app/gui/controls/ScrollBar.cpp
+    src/app/gui/controls/ActionButton.cpp
+    src/app/gui/controls/LinkButton.cpp
+    src/app/gui/controls/NavigationItem.cpp
+    src/app/gui/controls/PageTransition.cpp
+    src/app/gui/controls/ComboBox.cpp
+    src/app/gui/controls/ComboPopup.cpp
+    src/app/gui/controls/ScrollPanel.cpp
+    src/app/gui/preview/GlassPreview.cpp
+    src/app/gui/preview/PreviewMaterial.cpp
+    src/app/gui/preview/PreviewBackground.cpp
+    src/app/gui/preview/PreviewScene.cpp
+    src/app/gui/preview/PreviewWidgets.cpp
+)
+target_include_directories(glass_gui PUBLIC src/app/gui)
+target_link_libraries(glass_gui PUBLIC glass_material PRIVATE comctl32 gdiplus uxtheme msimg32 dwrite
+    dwmapi windowscodecs ole32 uuid material_colors)
 add_executable(GlassDockbar WIN32
     src/main.cpp
-    src/app/gui/SettingsWindow.cpp
-    src/app/gui/EffectController.cpp
+    src/app/gui/settings/SettingsWindow.cpp
+    src/app/gui/settings/EffectController.cpp src/app/EffectProcess.cpp
     src/app/gui/Settings.rc
     src/app/ExplorerSession.cpp
     src/app/ModuleLoader.cpp
@@ -158,27 +218,27 @@ add_library(glass_window STATIC
 )
 target_link_libraries(glass_window PUBLIC glass_utils PRIVATE dwmapi)
 target_include_directories(GlassDockbar PRIVATE src/app/gui)
-target_link_libraries(GlassDockbar PRIVATE glass_window glass_desktop glass_explorer_service ole32 uuid
-    comctl32 comdlg32 shell32)
+target_link_libraries(GlassDockbar PRIVATE glass_gui glass_window glass_desktop glass_explorer_service
+    ole32 uuid comctl32 shell32 dwmapi)
+set_source_files_properties(src/app/gui/Settings.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/gui/assets/GlassDockbar.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/utils/minhook/LICENSE.txt;${material_colors_root}/LICENSE")
 if(MSVC)
     target_sources(GlassDockbar PRIVATE src/app/gui/Settings.manifest)
 else()
     set_source_files_properties(src/app/gui/Settings.rc PROPERTIES COMPILE_DEFINITIONS GLASS_EMBED_MANIFEST)
 endif()
-add_executable(GlassDesktopChecks EXCLUDE_FROM_ALL src/preview/DesktopChecks.cpp)
-target_link_libraries(GlassDesktopChecks PRIVATE glass_window dwmapi)
-add_executable(GlassDesktopTrace EXCLUDE_FROM_ALL src/preview/DesktopTrace.cpp)
-target_link_libraries(GlassDesktopTrace PRIVATE glass_window)
 if(MINGW)
     target_link_options(GlassDockbar PRIVATE -municode)
 endif()
 
 add_library(glass_taskbar STATIC
-    src/module/xaml/DiagnosticsSession.cpp
-    src/module/xaml/DiagnosticsGuard.cpp
-    src/module/xaml/DiagnosticsLifetime.cpp
-    src/module/xaml/VisualTreeWatcher.cpp
-    src/module/xaml/UiDispatcher.cpp
+    src/module/xaml/diagnostics/DiagnosticsSession.cpp
+    src/module/xaml/diagnostics/DiagnosticsGuard.cpp
+    src/module/xaml/diagnostics/DiagnosticsLifetime.cpp
+    src/module/xaml/diagnostics/VisualTreeWatcher.cpp
+    src/module/UiSession.cpp
+    src/module/EffectHost.cpp
+    src/module/xaml/UiTasks.cpp
     src/module/xaml/XamlValue.cpp
     src/module/xaml/GridLayout.cpp
     src/module/xaml/SizeObserver.cpp
@@ -191,6 +251,7 @@ add_library(glass_taskbar STATIC
     src/module/xaml/CompositionVisual.cpp
     src/module/xaml/MaterialSurface.cpp
     src/module/xaml/PopupGlass.cpp
+    src/module/xaml/PopupPlacement.cpp
     src/module/xaml/XamlHost.cpp
     src/module/xaml/WebViewStyle.cpp
     src/module/shell/QuickSettings.cpp
@@ -214,56 +275,38 @@ add_library(glass_taskbar STATIC
 )
 target_link_libraries(glass_taskbar PUBLIC glass_utils glass_desktop minhook ole32 oleaut32 runtimeobject uuid comctl32 dwmapi)
 
-add_executable(GlassPositionChecks EXCLUDE_FROM_ALL src/preview/PositionChecks.cpp)
-target_link_libraries(GlassPositionChecks PRIVATE glass_taskbar)
-
 add_library(GlassDockbarHook SHARED
     src/module/DllMain.cpp
     src/module/Module.cpp
     src/module/Exports.def
-    src/module/xaml/DiagnosticsTap.cpp
+    src/module/xaml/diagnostics/DiagnosticsTap.cpp
 )
-set_target_properties(GlassDockbarHook PROPERTIES PREFIX "" OUTPUT_NAME "GlassDockbar.Hook")
+set_target_properties(GlassDockbarHook PROPERTIES PREFIX "" OUTPUT_NAME "glassDockbar")
 target_link_libraries(GlassDockbarHook PRIVATE glass_taskbar)
 
-add_executable(GlassChecks EXCLUDE_FROM_ALL src/preview/Checks.cpp src/preview/AppearanceChecks.cpp
-    src/AppSettings.cpp)
-
-add_executable(GlassHostChecks EXCLUDE_FROM_ALL
-    src/preview/HostChecks.cpp src/app/ModuleLoader.cpp)
-target_link_libraries(GlassHostChecks PRIVATE glass_explorer_service ole32)
-
-add_executable(GlassGuiChecks EXCLUDE_FROM_ALL src/preview/GuiChecks.cpp
-    src/app/gui/EffectController.cpp src/app/ExplorerSession.cpp)
-target_link_libraries(GlassGuiChecks PRIVATE glass_utils)
-target_include_directories(GlassChecks PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" src/preview)
-target_link_libraries(GlassChecks PRIVATE glass_taskbar)
-if(MSVC)
-    target_sources(GlassChecks PRIVATE src/preview/Checks.manifest)
-else()
-    target_sources(GlassChecks PRIVATE src/preview/Checks.rc)
-endif()
-add_executable(GlassCaptureChecks EXCLUDE_FROM_ALL
-    src/preview/CaptureChecks.cpp
-    src/material/win32/CaptureService.cpp
-)
-target_link_libraries(GlassCaptureChecks PRIVATE glass_desktop minhook psapi)
 add_dependencies(GlassDockbar GlassDockbarHook GlassExplorerHook GlassMenuHook)
+
+foreach(module IN ITEMS GlassDockbarHook GlassExplorerHook GlassMenuHook)
+    set(packed "${CMAKE_CURRENT_BINARY_DIR}/generated/${module}-$<CONFIG>.packed")
+    add_custom_command(OUTPUT "${packed}"
+        COMMAND PackModule "$<TARGET_FILE:${module}>" "${packed}"
+        DEPENDS PackModule ${module}
+        VERBATIM)
+    list(APPEND packed_modules "${packed}")
+endforeach()
 
 set(embedded_modules_rc "${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedModules-$<CONFIG>.rc")
 file(GENERATE OUTPUT "${embedded_modules_rc}.in" CONTENT
 "#include <windows.h>
 #include \"app/BundleResources.h\"
-IDR_DOCK_MODULE RCDATA \"$<TARGET_FILE:GlassDockbarHook>\"
-IDR_EXPLORER_MODULE RCDATA \"$<TARGET_FILE:GlassExplorerHook>\"
-IDR_MENU_MODULE RCDATA \"$<TARGET_FILE:GlassMenuHook>\"
-IDR_MINHOOK_LICENSE RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/src/utils/minhook/LICENSE.txt\"
-IDR_GLASS_LICENSE RCDATA \"${CMAKE_CURRENT_SOURCE_DIR}/src/material/shaders/LICENSE.txt\"
+IDR_DOCK_MODULE RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/generated/GlassDockbarHook-$<CONFIG>.packed\"
+IDR_EXPLORER_MODULE RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/generated/GlassExplorerHook-$<CONFIG>.packed\"
+IDR_MENU_MODULE RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/generated/GlassMenuHook-$<CONFIG>.packed\"
 ")
 add_custom_command(OUTPUT "${embedded_modules_rc}"
     COMMAND "${CMAKE_COMMAND}" -E copy "${embedded_modules_rc}.in" "${embedded_modules_rc}"
-    DEPENDS "${embedded_modules_rc}.in" GlassDockbarHook GlassExplorerHook GlassMenuHook
-        src/app/BundleResources.h src/utils/minhook/LICENSE.txt src/material/shaders/LICENSE.txt
+    DEPENDS "${embedded_modules_rc}.in" ${packed_modules}
+        src/app/BundleResources.h src/utils/minhook/LICENSE.txt
     VERBATIM)
 target_sources(GlassDockbar PRIVATE "${embedded_modules_rc}")
 add_custom_command(TARGET GlassDockbar POST_BUILD
@@ -272,11 +315,6 @@ add_custom_command(TARGET GlassDockbar POST_BUILD
         "$<TARGET_FILE_DIR:GlassDockbar>/dist/GlassDockbar.exe"
     VERBATIM)
 install(TARGETS GlassDockbar RUNTIME DESTINATION .)
-add_custom_target(GlassPackageChecks
-    COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/preview/PackageChecks.ps1"
-        -BuildDirectory "$<TARGET_FILE_DIR:GlassDockbar>"
-    DEPENDS GlassDockbar
-    USES_TERMINAL
-    VERBATIM)
 configure_file(src/utils/minhook/LICENSE.txt MinHook.LICENSE.txt COPYONLY)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/preview/Targets.cmake" OPTIONAL)

@@ -43,6 +43,7 @@ class Element {
     HRESULT Read(xaml::IDependencyProperty *property, ComPtr<IInspectable> &value) const;
     HRESULT Write(xaml::IDependencyProperty *property, IInspectable *value) const;
     HRESULT Size(ElementSize &size) const;
+    HRESULT LayoutSize(ElementSize &size) const;
     HRESULT Bounds(ElementBounds &bounds) const;
     HRESULT Bounds(ElementBounds &bounds, const Element &relative) const;
     HRESULT Loaded(bool &loaded) const;

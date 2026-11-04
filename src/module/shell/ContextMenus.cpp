@@ -259,7 +259,7 @@ public:
                 surface.started = false;
             }
             if (hr != surface.result) {
-                Log(L"Context menu surface " + node.name, hr);
+                Log(L"Context menu surface " + (submenu ? std::wstring(L"submenu") : node.name), hr);
                 surface.result = hr;
             }
         }
@@ -352,7 +352,7 @@ LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lPar
             RemoveWindowSubclass(window, Procedure, id);
             auto previous = std::exchange(current, nullptr);
             delete previous;
-            winui::Disconnect();
+            winui::Disconnect(CreateWatcher);
             if (message != WM_NCDESTROY)
                 return S_OK;
         }
@@ -382,7 +382,12 @@ HRESULT Configure(HWND desktop, HMODULE module, bool enabled) {
         return HRESULT_FROM_WIN32(GetLastError());
     }
     current = instance.release();
-    winui::Connect(module, TapClsid, CreateWatcher);
-    return S_OK;
+    HRESULT hr = winui::Connect(module, CreateWatcher);
+    if (FAILED(hr)) {
+        RemovePropW(desktop, WindowProperty);
+        RemoveWindowSubclass(desktop, Procedure, reinterpret_cast<UINT_PTR>(&Procedure));
+        delete std::exchange(current, nullptr);
+    }
+    return hr;
 }
 }

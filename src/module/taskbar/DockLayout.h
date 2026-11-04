@@ -1,12 +1,10 @@
 #pragma once
 
-#include <Settings.h>
+#include <DockGeometry.h>
 #include <string>
 #include <vector>
 
 namespace glass {
-
-inline constexpr double DockSectionGap = 26;
 
 enum class ElementRole { None, Frame, Root, Background, Stroke, Hidden, WeatherHover };
 

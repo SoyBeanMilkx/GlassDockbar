@@ -1,5 +1,6 @@
 #pragma once
 #include "module/xaml/PopupGlass.h"
+#include "module/xaml/PopupPlacement.h"
 #include "module/xaml/XamlHost.h"
 #include <Settings.h>
 #include <unordered_map>
@@ -11,10 +12,10 @@ public:
     NotificationCenter(ElementRegistry& elements, std::function<void()> invalidate);
     ~NotificationCenter();
     static bool IsRootType(std::wstring_view type);
-    HRESULT Apply(const Settings& settings);
+    HRESULT Apply(const Settings& settings, bool glass = true);
     HRESULT Restore();
     unsigned Count() const {
-        return static_cast<unsigned>(m_surfaces.size());
+        return m_page.Id() ? 1 : 0;
     }
 
 private:
@@ -23,6 +24,7 @@ private:
                                        UINT_PTR subclass, DWORD_PTR data);
     ElementRegistry& m_elements;
     std::function<void()> m_invalidate;
+    PopupPlacement m_placement;
     Element m_page;
     XamlHost m_host;
     PropertyStore m_properties;

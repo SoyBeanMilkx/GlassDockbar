@@ -3,6 +3,7 @@
 #include "module/xaml/CompositionVisual.h"
 #include "module/xaml/XamlGeometry.h"
 #include "utils/Handle.h"
+#include "utils/Paths.h"
 #include <sstream>
 #include <windows.foundation.h>
 #include <windows.ui.composition.h>
@@ -12,16 +13,16 @@
 namespace glass {
 
 struct TreeTransitions : IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE GetAt(unsigned index, IInspectable **value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Size(unsigned *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAt(unsigned index, IInspectable** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_Size(unsigned* value) = 0;
 };
 
 struct TreeVisual : IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE get_AnchorPoint(xaml::Point *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_AnchorPoint(xaml::Point* value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_AnchorPoint(xaml::Point value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_BackfaceVisibility(int *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BackfaceVisibility(int* value) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_BackfaceVisibility(int value) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_BorderMode(int *value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BorderMode(int* value) = 0;
 };
 
 namespace {
@@ -43,10 +44,9 @@ std::wstring Quote(std::wstring_view text) {
     return result + L'"';
 }
 
-void WriteMotion(std::wostringstream &text, IInspectable *object) {
+void WriteMotion(std::wostringstream& text, IInspectable* object) {
     ComPtr<xaml::IUIElement> ui;
-    if (SUCCEEDED(
-            object->QueryInterface(xaml::UIElementId, reinterpret_cast<void **>(ui.GetAddressOf())))) {
+    if (SUCCEEDED(object->QueryInterface(xaml::UIElementId, reinterpret_cast<void**>(ui.GetAddressOf())))) {
         double opacity = 1;
         int visibility = 0;
         BYTE hitTestVisible = FALSE;
@@ -75,7 +75,7 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
                 ComPtr<ABI::Windows::Foundation::IPropertyValue> value;
                 ABI::Windows::Foundation::Rect rect{};
                 if (SUCCEEDED(clip->QueryInterface(xaml::DependencyObjectId,
-                                                   reinterpret_cast<void **>(geometry.GetAddressOf()))) &&
+                                                   reinterpret_cast<void**>(geometry.GetAddressOf()))) &&
                     SUCCEEDED(ParseSetter(L"RectangleGeometry.Rect", L"0,0,0,0", false, property)) &&
                     SUCCEEDED(geometry->GetValue(property.property.Get(), boxed.GetAddressOf())) &&
                     SUCCEEDED(boxed.As(&value)) && SUCCEEDED(value->GetRect(&rect))) {
@@ -88,7 +88,7 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
         ComPtr<IInspectable> transitions;
         if (SUCCEEDED(ui->get_Transitions(transitions.GetAddressOf())) && transitions) {
             unsigned count = 0;
-            auto list = static_cast<TreeTransitions *>(transitions.Get());
+            auto list = static_cast<TreeTransitions*>(transitions.Get());
             if (SUCCEEDED(list->get_Size(&count))) {
                 text << L",\"transitions\":[";
                 for (unsigned i = 0; i < count; ++i) {
@@ -97,8 +97,7 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
                     if (SUCCEEDED(list->GetAt(i, transition.GetAddressOf())) && transition) {
                         transition->GetRuntimeClassName(&name);
                     }
-                    text << (i ? L"," : L"")
-                         << Quote(name ? WindowsGetStringRawBuffer(name, nullptr) : L"");
+                    text << (i ? L"," : L"") << Quote(name ? WindowsGetStringRawBuffer(name, nullptr) : L"");
                     WindowsDeleteString(name);
                 }
                 text << L"]";
@@ -110,8 +109,7 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
     ComPtr<ABI::Windows::UI::Composition::IVisual> nativeVisual;
     if (visual && SUCCEEDED(visual.As(&nativeVisual))) {
         ABI::Windows::Foundation::Numerics::Vector3 scale{}, center{};
-        if (SUCCEEDED(nativeVisual->get_Scale(&scale)) &&
-            SUCCEEDED(nativeVisual->get_CenterPoint(&center))) {
+        if (SUCCEEDED(nativeVisual->get_Scale(&scale)) && SUCCEEDED(nativeVisual->get_CenterPoint(&center))) {
             text << L",\"visualScale\":[" << scale.X << L"," << scale.Y << L"," << scale.Z << L"]"
                  << L",\"visualCenter\":[" << center.X << L"," << center.Y << L"," << center.Z << L"]";
         }
@@ -130,7 +128,7 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
     ComPtr<TreeVisual> properties;
     auto target = visual ? visual.Get() : object;
     int borderMode = 0;
-    if (SUCCEEDED(target->QueryInterface(visualId, reinterpret_cast<void **>(properties.GetAddressOf()))) &&
+    if (SUCCEEDED(target->QueryInterface(visualId, reinterpret_cast<void**>(properties.GetAddressOf()))) &&
         SUCCEEDED(properties->get_BorderMode(&borderMode))) {
         text << L",\"borderMode\":" << borderMode;
     }
@@ -147,16 +145,11 @@ void WriteMotion(std::wostringstream &text, IInspectable *object) {
 } // namespace
 
 std::wstring ElementTreePath(DWORD processId, DWORD threadId) {
-    wchar_t directory[32768]{};
-    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", directory, std::size(directory));
-    if (!length || length >= std::size(directory)) {
-        return {};
-    }
-    return std::wstring(directory) + L"\\GlassDockbar\\tree-" + std::to_wstring(processId) + L"-" +
-           std::to_wstring(threadId) + L".json";
+    return LogDirectory() + L"\\tree-" + std::to_wstring(processId) + L"-" + std::to_wstring(threadId) +
+           L".json";
 }
 
-HRESULT SaveElementTree(const ElementRegistry &elements) {
+HRESULT SaveElementTree(const ElementRegistry& elements) {
     auto entries = elements.Find({L"", L"", 0, false});
     if (entries.empty()) {
         return S_OK;
@@ -165,7 +158,7 @@ HRESULT SaveElementTree(const ElementRegistry &elements) {
     text.imbue(std::locale::classic());
     text << L"[\n";
     bool first = true;
-    for (const auto &element : entries) {
+    for (const auto& element : entries) {
         ElementInfo info;
         if (FAILED(element.Describe(info))) {
             continue;
@@ -174,7 +167,7 @@ HRESULT SaveElementTree(const ElementRegistry &elements) {
         HRESULT measured = element.Size(size);
         ComPtr<IInspectable> object;
         HRESULT resolved =
-            element.Resolve(__uuidof(IInspectable), reinterpret_cast<void **>(object.GetAddressOf()));
+            element.Resolve(__uuidof(IInspectable), reinterpret_cast<void**>(object.GetAddressOf()));
         text << (first ? L"" : L",\n") << L"  {\"id\":" << info.id << L",\"parent\":" << info.parent
              << L",\"threadId\":" << info.threadId << L",\"type\":" << Quote(info.type) << L",\"name\":"
              << Quote(info.name) << L",\"accessible\":" << (SUCCEEDED(resolved) ? L"true" : L"false");
@@ -187,6 +180,10 @@ HRESULT SaveElementTree(const ElementRegistry &elements) {
                  << bounds.y << L"," << bounds.width << L"," << bounds.height << L"]";
         }
         bool loaded = false;
+        if (SUCCEEDED(elements.LayoutBounds(element, bounds))) {
+            text << L",\"layoutBounds\":[" << bounds.x << L"," << bounds.y << L"," << bounds.width << L","
+                 << bounds.height << L"]";
+        }
         if (SUCCEEDED(element.Loaded(loaded))) {
             text << L",\"loaded\":" << (loaded ? L"true" : L"false");
         }
@@ -205,6 +202,17 @@ HRESULT SaveElementTree(const ElementRegistry &elements) {
                      << L",\"windowVisible\":" << (IsWindowVisible(host) ? L"true" : L"false")
                      << L",\"windowRect\":[" << rect.left << L"," << rect.top << L"," << rect.right << L","
                      << rect.bottom << L"]";
+                RECT client{}, region{};
+                GetClientRect(host, &client);
+                POINT origin{};
+                ClientToScreen(host, &origin);
+                OffsetRect(&client, origin.x, origin.y);
+                int regionKind = GetWindowRgnBox(host, &region);
+                text << L",\"windowClientRect\":[" << client.left << L"," << client.top << L","
+                     << client.right << L"," << client.bottom << L"],\"windowRegionKind\":" << regionKind;
+                if (regionKind != ERROR)
+                    text << L",\"windowRegion\":[" << region.left << L"," << region.top << L","
+                         << region.right << L"," << region.bottom << L"]";
             }
         }
         text << L"}";

@@ -31,10 +31,7 @@ namespace {
 constexpr IID InvokeId = {0xf7d1a187, 0xb13c, 0x4540, {0xb0, 0x9e, 0x67, 0x78, 0xe2, 0xdc, 0x9b, 0xa5}};
 constexpr IID ToggleId = {0x93b88290, 0x656f, 0x44f7, {0xae, 0xaf, 0x78, 0xb8, 0xf9, 0x44, 0xd0, 0x62}};
 
-}
-
-HRESULT GetActivationProvider(const Element& element, ComPtr<IInspectable>& provider) {
-    provider.Reset();
+HRESULT GetPeer(const Element& element, ComPtr<NativeAutomationPeer>& peer) {
     ComPtr<xaml::IUIElement> object;
     HRESULT hr = element.Resolve(xaml::UIElementId, reinterpret_cast<void**>(object.GetAddressOf()));
     constexpr wchar_t type[] = L"Windows.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer";
@@ -48,13 +45,22 @@ HRESULT GetActivationProvider(const Element& element, ComPtr<IInspectable>& prov
         hr = RoGetActivationFactory(name, staticsId, reinterpret_cast<void**>(statics.GetAddressOf()));
     }
     WindowsDeleteString(name);
-    ComPtr<NativeAutomationPeer> peer;
     if (SUCCEEDED(hr)) {
         hr = statics->CreatePeerForElement(object.Get(), peer.GetAddressOf());
     }
     if (FAILED(hr) || !peer) {
         return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     }
+    return S_OK;
+}
+}
+
+HRESULT GetActivationProvider(const Element& element, ComPtr<IInspectable>& provider) {
+    provider.Reset();
+    ComPtr<NativeAutomationPeer> peer;
+    HRESULT hr = GetPeer(element, peer);
+    if (FAILED(hr))
+        return hr;
     for (const auto& [kind, interfaceId] : {std::pair{0, InvokeId}, std::pair{15, ToggleId}}) {
         ComPtr<IInspectable> pattern;
         hr = peer->GetPattern(kind, pattern.GetAddressOf());

@@ -3,8 +3,9 @@
 
 namespace glass::material {
 
-inline GlassStyle PopupStyle() {
+inline GlassStyle PopupStyle(GlassComponent component = GlassComponent::Menu) {
     GlassStyle style;
+    style.component = component;
     style.blurRadius = 0;
     style.refractionHeight = 36;
     style.refractionAmount = -48;

@@ -18,8 +18,7 @@ std::vector<StyleRule> DockStyles(ElementRole role, const Settings& settings) {
     case ElementRole::Hidden:
         return {{L"UIElement.Visibility", L"Collapsed"}};
     case ElementRole::WeatherHover:
-        return {{L"FrameworkElement.Height", std::to_wstring(std::min(36.0, 48 - 2 * settings.bottomGap))},
-                {L"FrameworkElement.VerticalAlignment", L"Center"}};
+        return {{L"FrameworkElement.Height", L"36"}, {L"FrameworkElement.VerticalAlignment", L"Center"}};
     default:
         return {};
     }

@@ -4,8 +4,8 @@
 
 namespace glass::winui {
 using WatcherFactory = IVisualTreeServiceCallback2* (*)(IVisualTreeService2*);
-void Connect(HMODULE module, REFCLSID tap, WatcherFactory factory);
+HRESULT Connect(HMODULE module, WatcherFactory factory);
 void Refresh(HMODULE module);
-void Disconnect();
+void Disconnect(WatcherFactory factory);
 HRESULT ClassObject(REFCLSID clsid, REFIID id, void** value);
 }

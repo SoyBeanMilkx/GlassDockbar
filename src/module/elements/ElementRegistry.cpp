@@ -1,10 +1,37 @@
 #include "ElementRegistry.h"
+#include "module/xaml/XamlGeometry.h"
 #include "utils/Logging.h"
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
 
 namespace glass {
+HRESULT ElementRegistry::LayoutBounds(const Element& element, ElementBounds& bounds) const {
+    ElementSize size;
+    HRESULT hr = element.Size(size);
+    if (FAILED(hr))
+        return hr;
+    bounds = {0, 0, size.width, size.height};
+    for (Element current = element; current.Id();) {
+        ComPtr<xaml::IUIElement10> layout;
+        hr = current.Resolve(xaml::UIElement10Id, reinterpret_cast<void**>(layout.GetAddressOf()));
+        if (hr == E_NOINTERFACE)
+            break; // Window/DesktopWindowXamlSource ends the visual ancestor chain.
+        xaml::Vector3 offset{};
+        if (SUCCEEDED(hr))
+            hr = layout->get_ActualOffset(&offset);
+        ElementInfo info;
+        if (SUCCEEDED(hr))
+            hr = current.Describe(info);
+        if (FAILED(hr))
+            return hr;
+        bounds.x += offset.x;
+        bounds.y += offset.y;
+        current = Get(info.parent);
+    }
+    return S_OK;
+}
+
 namespace {
 
 std::atomic<ElementId> nextId{1};

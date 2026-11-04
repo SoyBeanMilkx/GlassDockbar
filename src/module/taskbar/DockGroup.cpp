@@ -6,15 +6,16 @@
 
 namespace glass {
 
-DockGroup::DockGroup(ElementRegistry &elements, Element frame, Element tray,
-                     std::function<void()> invalidate)
+DockGroup::DockGroup(ElementRegistry& elements, Element frame, Element tray, std::function<void()> invalidate)
     : m_elements(elements), m_frame(std::move(frame)), m_tray(std::move(tray)),
       m_invalidate(std::move(invalidate)), m_trayLayout(elements, m_invalidate), m_surface(m_invalidate),
       m_weather(elements, m_invalidate) {}
 
-DockGroup::~DockGroup() { Restore(); }
+DockGroup::~DockGroup() {
+    Restore();
+}
 
-bool DockGroup::Matches(const Element &tray) const {
+bool DockGroup::Matches(const Element& tray) const {
     ElementInfo frameInfo, trayInfo, current, rootInfo;
     if (!tray.Id() && !m_tray.Id() && SUCCEEDED(m_frame.Describe(frameInfo))) {
         return frameInfo.parent == m_parent.Id();
@@ -25,7 +26,7 @@ bool DockGroup::Matches(const Element &tray) const {
            frameInfo.parent == current.id && trayInfo.parent == current.id;
 }
 
-HRESULT DockGroup::Set(const Element &element, const std::wstring &property, const std::wstring &value,
+HRESULT DockGroup::Set(const Element& element, const std::wstring& property, const std::wstring& value,
                        bool objectValue) {
     HRESULT hr = m_properties.Ensure(element, property, value, objectValue);
     if (FAILED(hr)) {
@@ -44,6 +45,9 @@ HRESULT DockGroup::Initialize() {
         return FAILED(hr) ? hr : E_INVALIDARG;
     }
     m_parent = m_elements.Get(frameInfo.parent);
+    ElementSize frameSize;
+    if (SUCCEEDED(m_frame.Size(frameSize)) && frameSize.height > 0)
+        m_contentHeight = frameSize.height;
     if (!m_tray.Id()) {
         hr = m_frameSize.Attach(m_frame, m_invalidate);
         if (SUCCEEDED(hr) && m_parent.Id()) {
@@ -88,7 +92,7 @@ HRESULT DockGroup::Arrange() {
     return FAILED(hr) ? hr : Set(m_tray, L"FrameworkElement.Margin", L"0");
 }
 
-void DockGroup::OnChanged(ElementChange change, const Element &element) {
+void DockGroup::OnChanged(ElementChange change, const Element& element) {
     m_weather.OnChanged(change, element);
     m_trayLayout.OnChanged(change, element);
     ElementInfo info;
@@ -97,15 +101,39 @@ void DockGroup::OnChanged(ElementChange change, const Element &element) {
     }
     if (change != ElementChange::Added) {
         m_properties.Retire(element);
+        m_contentProperties.Retire(element);
     }
 }
 
-HRESULT DockGroup::Apply(const Settings &settings) {
+HRESULT DockGroup::ScaleContent(const Element& element, ElementSize size, double scale) {
+    if (!element.Id())
+        return S_OK;
+    auto horizontal = std::to_wstring(size.width * (scale - 1) / 2);
+    auto vertical = std::to_wstring(size.height * (scale - 1) / 2);
+    auto amount = std::to_wstring(scale);
+    // Reserve the transformed footprint in layout so native hit testing, popup
+    // anchors and the tray all agree with what is drawn, without resizing icons.
+    for (const auto& rule : std::vector<StyleRule>{
+             {L"UIElement.RenderTransformOrigin", L"0.5,0.5"},
+             {L"UIElement.RenderTransform",
+              L"<ScaleTransform ScaleX=\"" + amount + L"\" ScaleY=\"" + amount + L"\"/>", true},
+             {L"FrameworkElement.Margin",
+              horizontal + L"," + vertical + L"," + horizontal + L"," + vertical}}) {
+        HRESULT hr = m_contentProperties.Ensure(element, rule.property, rule.value, rule.objectValue);
+        if (FAILED(hr))
+            return hr;
+    }
+    return S_OK;
+}
+
+HRESULT DockGroup::Apply(const Settings& settings) {
     HRESULT hr = m_initialized ? S_OK : Initialize();
     if (FAILED(hr)) {
         return hr;
     }
     hr = m_properties.RestoreRetired();
+    if (SUCCEEDED(hr))
+        hr = m_contentProperties.RestoreRetired();
     if (SUCCEEDED(hr)) {
         hr = Arrange();
     }
@@ -116,13 +144,14 @@ HRESULT DockGroup::Apply(const Settings &settings) {
     m_frame.Size(frameSize);
     m_tray.Size(traySize);
     m_parent.Size(parentSize);
+    // ActualWidth can temporarily include oversized Auto columns after icons
+    // change. Fit against the assigned viewport, never that expanded content.
+    ElementSize allocated;
+    if (SUCCEEDED(m_parent.LayoutSize(allocated)) && allocated.width > 0)
+        parentSize.width = allocated.width;
     TrayMetrics metrics;
-    metrics.height = std::max(32.0, frameSize.height - settings.bottomGap);
+    metrics.height = std::max(48.0, m_contentHeight);
     if (m_tray.Id()) {
-        hr = m_surface.Apply(m_parent, m_trayRoot, settings, metrics.height);
-        if (FAILED(hr)) {
-            return hr;
-        }
         if (SUCCEEDED(m_weatherResult)) {
             m_weatherResult = m_weather.Apply(m_frame, m_trayRoot, metrics.clock);
             if (FAILED(m_weatherResult)) {
@@ -142,16 +171,45 @@ HRESULT DockGroup::Apply(const Settings &settings) {
     }
     double gap = m_tray.Id() ? DockSectionGap : 0;
     if (parentSize.width > 0) {
-        double available = std::max(160.0, parentSize.width - traySize.width - gap - 2 * settings.padding);
+        double available = std::max(160.0, parentSize.width - traySize.width - gap - 2 * DockHorizontalInset);
         hr = Set(m_frame, L"FrameworkElement.MaxWidth", std::to_wstring(std::floor(available)));
         if (FAILED(hr)) {
             return hr;
         }
     }
+    double contentHeight = m_tray.Id() ? std::max(m_contentHeight, metrics.height) : m_contentHeight;
+    auto geometry = ResolveDockGeometry(settings, frameSize.width + traySize.width + gap, contentHeight,
+                                        parentSize.width > 0 ? parentSize.width : 4096, gap);
+    m_height = geometry.height;
+    for (const auto& element : {m_parent, m_frame, m_tray}) {
+        if (!element.Id())
+            continue;
+        double height = element.Id() == m_parent.Id()  ? geometry.height
+                        : element.Id() == m_frame.Id() ? m_contentHeight
+                                                       : metrics.height;
+        for (const auto& rule : std::vector<StyleRule>{{L"FrameworkElement.Height", std::to_wstring(height)},
+                                                       {L"FrameworkElement.VerticalAlignment", L"Center"}}) {
+            hr = Set(element, rule.property, rule.value);
+            if (FAILED(hr))
+                return hr;
+        }
+    }
+    if (geometry.contentScale > 1) {
+        hr = ScaleContent(m_frame, {frameSize.width, m_contentHeight}, geometry.contentScale);
+        if (SUCCEEDED(hr))
+            hr = ScaleContent(m_tray, {traySize.width, metrics.height}, geometry.contentScale);
+    } else {
+        hr = m_contentProperties.RestoreAll();
+    }
+    if (FAILED(hr))
+        return hr;
+    hr = m_surface.Apply(m_parent, m_trayRoot, settings, geometry.width, geometry.height);
+    if (FAILED(hr))
+        return hr;
     ElementQuery query;
     query.ancestor = m_frame.Id();
     query.name = L"BackgroundFill";
-    for (const auto &background : m_elements.Find(query)) {
+    for (const auto& background : m_elements.Find(query)) {
         ElementInfo info;
         background.Describe(info);
         bool taskbarBackground = false;
@@ -167,13 +225,7 @@ HRESULT DockGroup::Apply(const Settings &settings) {
         if (!taskbarBackground) {
             continue;
         }
-        if (m_tray.Id()) {
-            hr = Set(background, L"UIElement.Visibility", L"Collapsed");
-        } else {
-            auto margin = std::to_wstring(-settings.padding) + L",0," + std::to_wstring(-settings.padding) +
-                          L"," + std::to_wstring(settings.bottomGap);
-            hr = Set(background, L"FrameworkElement.Margin", margin);
-        }
+        hr = Set(background, L"UIElement.Visibility", L"Collapsed");
         if (FAILED(hr)) {
             return hr;
         }
@@ -187,8 +239,11 @@ HRESULT DockGroup::Restore() {
     m_parentSize.Reset();
     m_frameSize.Reset();
     m_traySize.Reset();
+    HRESULT scaled = m_contentProperties.RestoreAll();
     HRESULT tray = m_trayLayout.Restore();
     HRESULT result = m_weather.Restore();
+    if (FAILED(scaled))
+        result = scaled;
     if (FAILED(tray)) {
         result = tray;
     }

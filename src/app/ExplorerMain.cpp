@@ -1,6 +1,6 @@
+#include "AppSettings.h"
 #include "ExplorerMonitor.h"
 #include "ExplorerService.h"
-#include "AppSettings.h"
 #include "utils/Handle.h"
 #include <ExplorerProtocol.h>
 #include <filesystem>
@@ -64,7 +64,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     wchar_t executable[32768]{};
     GetModuleFileNameW(nullptr, executable, std::size(executable));
-    auto path = std::filesystem::path(executable).parent_path() / L"GlassExplorer.Hook.dll";
+    auto path = std::filesystem::path(executable).parent_path() / L"glassExplorer.dll";
     glass::AppSettings settings;
     try {
         settings = glass::LoadSettings(path.parent_path() / L"GlassDockbar.ini");
@@ -72,7 +72,7 @@ int wmain(int argc, wchar_t** argv) {
         std::cerr << error.what() << '\n';
         return 1;
     }
-    HRESULT hr = service.Start(path, settings.glass);
+    HRESULT hr = service.Start(path, settings.glass[glass::GlassComponent::Explorer], settings.corners);
     if (hr != S_OK) {
         std::wcerr << (hr == S_FALSE ? L"Already running\n" : L"Cannot start Explorer glass\n");
         return 1;

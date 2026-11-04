@@ -1,4 +1,5 @@
 #include "MenuSession.h"
+#include "BundleResources.h"
 #include "ModuleFile.h"
 #include "utils/GlassMessage.h"
 #include <MenuProtocol.h>
@@ -21,8 +22,9 @@ MenuSession::~MenuSession() {
     Stop();
 }
 
-HRESULT MenuSession::Start(DWORD explorer, const std::filesystem::path& path, const GlassSettings& glass) {
-    if (!glass.IsValid())
+HRESULT MenuSession::Start(DWORD explorer, const std::filesystem::path& path, const GlassSettings& glass,
+                           const CornerSettings& corners) {
+    if (!glass.IsValid() || !corners.IsValid())
         return E_INVALIDARG;
     Stop();
     HWND desktop = FindWindowW(L"Progman", nullptr);
@@ -35,7 +37,10 @@ HRESULT MenuSession::Start(DWORD explorer, const std::filesystem::path& path, co
         return restored;
     if (!GetPropW(desktop, menu::WindowProperty)) {
         std::filesystem::path staged;
-        HRESULT prepared = PrepareModuleFile(explorer, path, staged);
+        HRESULT prepared = PrepareModuleFile(explorer, path.parent_path() / ExplorerModuleName, staged);
+        if (FAILED(prepared))
+            return prepared;
+        prepared = PrepareModuleFile(explorer, path, staged);
         if (FAILED(prepared))
             return prepared;
         HMODULE module = LoadLibraryW(staged.c_str());
@@ -46,8 +51,10 @@ HRESULT MenuSession::Start(DWORD explorer, const std::filesystem::path& path, co
         HRESULT hr = hook ? S_OK : HRESULT_FROM_WIN32(GetLastError());
         DWORD_PTR result = 0;
         if (hook) {
-            if (!SendMessageTimeoutW(desktop, menu::ControlMessage(), 1, GlassPayload(glass),
-                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &result))
+            if (!SendMessageTimeoutW(desktop, CornerMessage(), 0, CornerPayload(corners),
+                                     SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &result) ||
+                !SendMessageTimeoutW(desktop, menu::ControlMessage(), GlassCommand(1, glass),
+                                     GlassPayload(glass), SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, &result))
                 hr = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
             UnhookWindowsHookEx(hook);
         }

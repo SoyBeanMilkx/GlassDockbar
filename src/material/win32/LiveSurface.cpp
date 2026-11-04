@@ -267,8 +267,9 @@ struct LiveSurface::State {
                 double scale = dpi / 96.0;
                 GlassSurface surface = SurfaceFor(current, origin, dpi);
                 GlassStyle optical = currentStyle;
-                optical.blurRadius *= static_cast<float>(scale);
-                optical.regionBlurRadius *= static_cast<float>(scale);
+                optical.blurRadius = std::min(128.f, optical.blurRadius * static_cast<float>(scale));
+                optical.regionBlurRadius =
+                    std::min(128.f, optical.regionBlurRadius * static_cast<float>(scale));
                 optical.refractionHeight *= static_cast<float>(scale);
                 optical.refractionAmount *= static_cast<float>(scale);
                 bool moved = current != previous || currentStyle != previousStyle || dpi != previousDpi ||

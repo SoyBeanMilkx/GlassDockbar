@@ -1,4 +1,6 @@
 #include "StartMenu.h"
+#include "material/Appearance.h"
+#include "material/SurfaceStyle.h"
 #include "utils/Logging.h"
 #include <commctrl.h>
 
@@ -9,7 +11,7 @@ bool StartMenu::IsRootType(std::wstring_view type) {
 }
 
 StartMenu::StartMenu(ElementRegistry& elements, std::function<void()> invalidate)
-    : m_elements(elements), m_invalidate(std::move(invalidate)) {
+    : m_elements(elements), m_invalidate(std::move(invalidate)), m_placement(m_invalidate) {
     m_subscription = elements.Subscribe([this](auto change, const auto& element) {
         if (change != ElementChange::Removing)
             return;
@@ -39,7 +41,7 @@ HRESULT StartMenu::Attach(const Element& frame, const Element& panel) {
     return S_OK;
 }
 
-HRESULT StartMenu::Apply(const Settings& settings) {
+HRESULT StartMenu::Apply(const Settings&, bool glass) {
     HRESULT hr = m_properties.RestoreRetired();
     if (FAILED(hr))
         return hr;
@@ -56,9 +58,19 @@ HRESULT StartMenu::Apply(const Settings& settings) {
         if (hr != S_OK)
             return hr;
     }
-    auto style = material::PopupStyle();
-    style.blurRadius = 8;
-    hr = m_surface->Apply(m_host.window, m_host.island, settings.cornerRadius, {}, style);
+    ElementBounds bounds;
+    hr = m_elements.LayoutBounds(m_panel, bounds);
+    if (SUCCEEDED(hr))
+        hr = m_placement.Apply(m_host, m_panel, bounds);
+    if (FAILED(hr))
+        return hr;
+    if (!glass) {
+        m_surface->Restore();
+        return m_properties.RestoreAll();
+    }
+    auto style = material::ShellStyle(GlassComponent::Start);
+    double radius = material::CornerRadius(SurfaceCorner::Start);
+    hr = m_surface->Apply(m_host.window, m_host.island, radius, bounds, style);
     if (FAILED(hr))
         return hr;
     for (auto name : {L"AcrylicBorder", L"AcrylicOverlay"}) {
@@ -66,6 +78,8 @@ HRESULT StartMenu::Apply(const Settings& settings) {
             hr = m_properties.Ensure(border, L"Border.Background", L"Transparent");
             if (SUCCEEDED(hr))
                 hr = m_properties.Ensure(border, L"Border.BorderBrush", L"Transparent");
+            if (SUCCEEDED(hr))
+                hr = m_properties.Ensure(border, L"Border.CornerRadius", std::to_wstring(radius));
             if (FAILED(hr))
                 return hr;
         }
@@ -82,6 +96,7 @@ HRESULT StartMenu::Apply(const Settings& settings) {
 }
 
 HRESULT StartMenu::Restore() {
+    HRESULT placement = m_placement.Restore();
     auto surface = std::move(m_surface);
     surface.reset();
     HRESULT hr = m_properties.RestoreAll();
@@ -89,7 +104,7 @@ HRESULT StartMenu::Restore() {
         RemoveWindowSubclass(m_host.window, WindowProc, reinterpret_cast<UINT_PTR>(this));
     m_host = {};
     m_panel = {};
-    return hr;
+    return FAILED(placement) ? placement : hr;
 }
 
 LRESULT CALLBACK StartMenu::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,

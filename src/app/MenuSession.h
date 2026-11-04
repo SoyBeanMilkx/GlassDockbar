@@ -1,4 +1,5 @@
 #pragma once
+#include <CornerSettings.h>
 #include <GlassSettings.h>
 #include <filesystem>
 #include <windows.h>
@@ -7,7 +8,8 @@ namespace glass {
 class MenuSession {
 public:
     ~MenuSession();
-    HRESULT Start(DWORD explorer, const std::filesystem::path& module, const GlassSettings& glass = {});
+    HRESULT Start(DWORD explorer, const std::filesystem::path& module, const GlassSettings& glass = {},
+                  const CornerSettings& corners = {});
     void Stop();
     static HRESULT Disable();
 

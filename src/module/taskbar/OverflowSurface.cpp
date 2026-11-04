@@ -1,4 +1,5 @@
 #include "OverflowSurface.h"
+#include "material/Appearance.h"
 #include "material/PopupStyle.h"
 #include "module/xaml/GlassBrush.h"
 #include "utils/Logging.h"
@@ -8,6 +9,13 @@
 namespace glass {
 namespace {
 
+bool IsOverflow(HWND window) {
+    wchar_t type[64]{};
+    GetClassNameW(window, type, std::size(type));
+    return !wcscmp(type, L"TopLevelWindowForOverflowXamlIsland") ||
+           !wcscmp(type, L"NotifyIconOverflowWindow");
+}
+
 HWND OverflowWindow() {
     struct Result {
         HWND window = nullptr;
@@ -16,10 +24,7 @@ HWND OverflowWindow() {
     EnumThreadWindows(
         GetCurrentThreadId(),
         [](HWND window, LPARAM data) -> BOOL {
-            wchar_t type[64]{};
-            GetClassNameW(window, type, std::size(type));
-            if (!wcscmp(type, L"TopLevelWindowForOverflowXamlIsland") ||
-                !wcscmp(type, L"NotifyIconOverflowWindow")) {
+            if (IsOverflow(window)) {
                 auto& result = *reinterpret_cast<Result*>(data);
                 result.window = window;
                 ++result.count;
@@ -32,8 +37,10 @@ HWND OverflowWindow() {
 
 } // namespace
 
-OverflowSurface::OverflowSurface(Element background, std::function<void()> invalidate)
-    : m_background(std::move(background)), m_invalidate(std::move(invalidate)), m_material(m_invalidate) {}
+OverflowSurface::OverflowSurface(ElementRegistry& elements, Element background,
+                                 std::function<void()> invalidate)
+    : m_elements(elements), m_background(std::move(background)), m_invalidate(std::move(invalidate)),
+      m_material(m_invalidate), m_placement(m_invalidate) {}
 
 OverflowSurface::~OverflowSurface() {
     HRESULT hr = Restore();
@@ -49,28 +56,44 @@ HRESULT OverflowSurface::ObserveWindow() {
         m_observing = true;
     }
     if (!m_window) {
-        HWND window = OverflowWindow();
-        if (!window)
+        XamlHost host;
+        if (ResolveXamlHost(m_elements, m_background, host) != S_OK || !IsOverflow(host.window)) {
+            host.window = OverflowWindow();
+            host.island = host.window;
+        }
+        if (!host.window)
             return S_FALSE;
-        if (!SetWindowSubclass(window, WindowProc, reinterpret_cast<UINT_PTR>(this),
+        if (!SetWindowSubclass(host.window, WindowProc, reinterpret_cast<UINT_PTR>(this),
                                reinterpret_cast<DWORD_PTR>(this)))
             return E_FAIL;
-        m_window = window;
+        m_window = host.window;
+        m_island = host.island;
     }
     return S_OK;
 }
 
-HRESULT OverflowSurface::Apply(const Settings& settings) {
+HRESULT OverflowSurface::Apply(const Settings&) {
+    double cornerRadius = material::CornerRadius(SurfaceCorner::Tray);
     HRESULT hr = ObserveWindow();
     if (FAILED(hr))
         return hr;
+    if (m_window) {
+        ElementBounds layout;
+        hr = m_elements.LayoutBounds(m_background, layout);
+        // Anchor the resting layout, never the animated slide position. Keep the
+        // placement attached while hidden so the next show is positioned before paint.
+        if (SUCCEEDED(hr) && layout.width > 0 && layout.height > 0)
+            hr = m_placement.Apply({m_window, m_island}, m_background, layout);
+        if (FAILED(hr))
+            return hr;
+    }
     if (!m_window || !IsWindowVisible(m_window) || IsIconic(m_window)) {
         m_failed = false;
         hr = ReleaseMaterial();
-        return FAILED(hr) ? hr : SetBackground(settings.cornerRadius, false);
+        return FAILED(hr) ? hr : SetBackground(cornerRadius, false);
     }
     if (!m_liquid) {
-        hr = SetBackground(settings.cornerRadius, false);
+        hr = SetBackground(cornerRadius, false);
         if (FAILED(hr))
             return hr;
     }
@@ -84,12 +107,17 @@ HRESULT OverflowSurface::Apply(const Settings& settings) {
     hr = m_background.Resolve(IID_PPV_ARGS(background.GetAddressOf()));
     if (FAILED(hr))
         return hr;
-    double radius = std::min({settings.cornerRadius, bounds.width / 2, bounds.height / 2});
-    material::win32::SurfacePlacement placement{m_window,     bounds.x,      bounds.y,
-                                                bounds.width, bounds.height, radius};
-    auto style = material::PopupStyle();
-    hr = m_material.Apply(background.Get(), placement, style,
-                          MaterialSurface::PositionSource{background.Get()});
+    double radius = std::min({cornerRadius, bounds.width / 2, bounds.height / 2});
+    POINT origin{};
+    MapWindowPoints(m_island, m_window, &origin, 1);
+    double scale = GetDpiForWindow(m_window) / 96.0;
+    material::win32::SurfacePlacement placement{
+        m_window, bounds.x + origin.x / scale, bounds.y + origin.y / scale, bounds.width, bounds.height,
+        radius};
+    auto style = material::PopupStyle(GlassComponent::Tray);
+    hr = m_material.Apply(
+        background.Get(), placement, style,
+        MaterialSurface::PositionSource{background.Get(), origin.x / scale, origin.y / scale});
     if (FAILED(hr)) {
         m_failed = true;
         Log(L"Cannot attach overflow glass; keeping glass tint", hr);
@@ -100,9 +128,10 @@ HRESULT OverflowSurface::Apply(const Settings& settings) {
 }
 
 HRESULT OverflowSurface::SetBackground(double radius, bool liquid) {
-    HRESULT hr = m_properties.Ensure(
-        m_background, L"Border.Background",
-        liquid ? L"<SolidColorBrush Color=\"#00000000\"/>" : GlassTintMarkup(material::GlassStyle{}), true);
+    HRESULT hr = m_properties.Ensure(m_background, L"Border.Background",
+                                     liquid ? L"<SolidColorBrush Color=\"#00000000\"/>"
+                                            : GlassTintMarkup(material::PopupStyle(GlassComponent::Tray)),
+                                     true);
     if (SUCCEEDED(hr))
         hr = m_properties.Ensure(m_background, L"Border.BorderBrush", L"Transparent");
     if (SUCCEEDED(hr))
@@ -122,16 +151,18 @@ HRESULT OverflowSurface::ReleaseMaterial() {
 }
 
 HRESULT OverflowSurface::Restore() {
+    HRESULT placement = m_placement.Restore();
     m_size.Reset();
     m_observing = false;
     if (m_window) {
         RemoveWindowSubclass(m_window, WindowProc, reinterpret_cast<UINT_PTR>(this));
         m_window = nullptr;
     }
+    m_island = nullptr;
     m_failed = false;
     HRESULT hr = ReleaseMaterial();
     HRESULT properties = m_properties.RestoreAll();
-    return FAILED(hr) ? hr : properties;
+    return FAILED(placement) ? placement : (FAILED(hr) ? hr : properties);
 }
 
 LRESULT CALLBACK OverflowSurface::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
@@ -141,6 +172,7 @@ LRESULT CALLBACK OverflowSurface::WindowProc(HWND window, UINT message, WPARAM w
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, WindowProc, subclass);
         self->m_window = nullptr;
+        self->m_island = nullptr;
     }
     if (message == WM_SHOWWINDOW || message == WM_WINDOWPOSCHANGED || message == WM_DPICHANGED ||
         message == WM_NCDESTROY) {

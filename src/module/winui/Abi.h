@@ -27,6 +27,9 @@ struct Matrix4 {
 struct Thickness {
     double left, top, right, bottom;
 };
+struct CornerRadius {
+    double topLeft, topRight, bottomRight, bottomLeft;
+};
 struct Color {
     BYTE a, r, g, b;
 };
@@ -46,6 +49,8 @@ struct IBorder : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE put_Background(void*) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_BackgroundSizing(std::int32_t*) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_BackgroundSizing(std::int32_t) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CornerRadius(CornerRadius*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CornerRadius(CornerRadius) = 0;
 };
 inline constexpr IID IPanelId{0x27a1b418, 0x56f3, 0x525e, {0xb8, 0x83, 0xce, 0xfe, 0xd9, 0x05, 0xee, 0xd3}};
 struct IPanel : IInspectable {
@@ -61,6 +66,10 @@ struct IGrid : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE put_BackgroundSizing(std::int32_t) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_BorderBrush(void**) = 0;
     virtual HRESULT STDMETHODCALLTYPE put_BorderBrush(void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_BorderThickness(Thickness*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_BorderThickness(Thickness) = 0;
+    virtual HRESULT STDMETHODCALLTYPE get_CornerRadius(CornerRadius*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE put_CornerRadius(CornerRadius) = 0;
 };
 inline constexpr IID IBrushId{0x2de3cb83, 0x1329, 0x5679, {0x88, 0xf8, 0xc8, 0x22, 0xbc, 0x54, 0x42, 0xcb}};
 inline constexpr IID IXamlCompositionBrushBaseFactoryId{

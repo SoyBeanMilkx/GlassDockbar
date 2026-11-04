@@ -6,19 +6,23 @@
 namespace glass {
 
 struct Settings {
+    static constexpr int MinHeight = 60, MaxHeight = 160, MaxBottomDistance = 160, MaxWidth = 32768;
     double cornerRadius = 18;
-    double bottomGap = 2;
-    double padding = 12;
+    double bottomDistance = 12;
     double tintOpacity = 0.35;
-    double lift = 10;
+    double width = 0;
+    double height = 60;
     std::uint32_t tintColor = 0x202028;
+    std::uint32_t adaptiveContent = 0;
 
+    bool operator==(const Settings&) const = default;
     bool IsValid() const {
         return std::isfinite(cornerRadius) && cornerRadius >= 0 && cornerRadius <= 48 &&
-               std::isfinite(bottomGap) && bottomGap >= 0 && bottomGap <= 16 && std::isfinite(padding) &&
-               padding >= 0 && padding <= 32 && std::isfinite(tintOpacity) && tintOpacity >= 0 &&
-               tintOpacity <= 1 && std::isfinite(lift) && lift >= 0 && lift <= 48 && tintColor <= 0xFFFFFF;
+               std::isfinite(bottomDistance) && bottomDistance >= 0 && bottomDistance <= MaxBottomDistance &&
+               std::isfinite(tintOpacity) && tintOpacity >= 0 && tintOpacity <= 1 && std::isfinite(width) &&
+               width >= 0 && width <= MaxWidth && std::isfinite(height) && height >= MinHeight &&
+               height <= MaxHeight && tintColor <= 0xFFFFFF && adaptiveContent <= 1;
     }
 };
 
-}
+} // namespace glass

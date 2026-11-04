@@ -1,14 +1,13 @@
 #include "XamlBackground.h"
 #include "module/winui/Diagnostics.h"
-#include <ExplorerProtocol.h>
 
 namespace glass::explorer {
-void ConnectXaml(HMODULE module) {
-    winui::Connect(module, TapClsid, CreateXamlWatcher);
+HRESULT ConnectXaml(HMODULE module) {
+    return winui::Connect(module, CreateXamlWatcher);
 }
 void DisconnectXaml() {
     ClearXamlBackground();
-    winui::Disconnect();
+    winui::Disconnect(CreateXamlWatcher);
 }
 }
 extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID id, void** value) {

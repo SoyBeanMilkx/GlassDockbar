@@ -7,6 +7,7 @@
 namespace glass::window {
 
 struct DesktopOptions {
+    bool operator==(const DesktopOptions&) const = default;
     MaximizeMode mode = MaximizeMode::AboveDock;
     double gap = 8;
 };
@@ -29,4 +30,4 @@ private:
     std::unique_ptr<State> m_state;
 };
 
-}
+} // namespace glass::window

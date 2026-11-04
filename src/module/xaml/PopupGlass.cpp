@@ -1,10 +1,10 @@
 #include "PopupGlass.h"
 #include "GlassBrush.h"
+#include "module/elements/ElementRegistry.h"
 #include "utils/Logging.h"
 #include <algorithm>
 
 namespace glass {
-
 PopupGlass::PopupGlass(Element grid, std::function<void()> invalidate)
     : m_grid(std::move(grid)), m_invalidate(std::move(invalidate)), m_material(m_invalidate) {}
 

@@ -3,10 +3,12 @@
 #include "NativeIsland.h"
 #include "UiMetrics.h"
 #include "XamlBackground.h"
-#include <ExplorerProtocol.h>
+#include "material/Appearance.h"
+#include "material/SurfaceStyle.h"
 #include "material/win32/WindowSurface.h"
 #include "utils/Logging.h"
 #include "window/WindowFrame.h"
+#include <ExplorerProtocol.h>
 #include <atomic>
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -36,7 +38,7 @@ public:
                                reinterpret_cast<DWORD_PTR>(this))) {
             return HRESULT_FROM_WIN32(GetLastError());
         }
-        HRESULT hr = m_frame.Attach(m_window);
+        HRESULT hr = m_frame.Attach(m_window, material::CornerRadius(SurfaceCorner::Explorer));
         material::win32::SurfacePlacement placement;
         if (SUCCEEDED(hr))
             hr = Placement(placement);
@@ -54,8 +56,8 @@ public:
             GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(&Procedure), &module);
-            ConnectXaml(module);
-            m_connected = true;
+            hr = ConnectXaml(module);
+            m_connected = SUCCEEDED(hr);
         }
         return hr;
     }
@@ -86,17 +88,7 @@ private:
     material::GlassStyle Style() const {
         BOOL dark = FALSE;
         DwmGetWindowAttribute(m_window, 20, &dark, sizeof(dark));
-        material::GlassStyle style;
-        style.blurRadius = 12;
-        style.tint = dark ? std::array<float, 4>{0.08f, 0.09f, 0.12f, 0.08f}
-                          : std::array<float, 4>{0.93f, 0.96f, 1.0f, 0.08f};
-        style.refractionHeight = 64;
-        style.refractionAmount = -64;
-        style.innerShadow = 0.18f;
-        style.rimGlow = 0;
-        style.specular = 0;
-        style.specularPower = 8;
-        return style;
+        return material::ExplorerStyle(dark);
     }
 
     HRESULT UpdatePlacement() {

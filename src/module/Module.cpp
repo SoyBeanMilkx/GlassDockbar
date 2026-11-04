@@ -4,8 +4,8 @@
 #include "utils/Handle.h"
 #include "utils/Logging.h"
 #include "utils/Pipe.h"
-#include "xaml/DiagnosticsSession.h"
-#include "xaml/UiDispatcher.h"
+#include "xaml/diagnostics/DiagnosticsSession.h"
+#include "module/UiSession.h"
 #include <atomic>
 #include <optional>
 #include <roapi.h>
@@ -36,7 +36,9 @@ public:
             ReleaseMutex(m_mutex.Get());
         m_mutex.Reset();
     }
-    ~ActiveModule() { Release(); }
+    ~ActiveModule() {
+        Release();
+    }
 
 private:
     Handle m_mutex;
@@ -46,8 +48,10 @@ Response ProcessRequest(DiagnosticsSession& session, ActiveModule& active, const
     if (request.command == Command::Enable || request.command == Command::Observe) {
         HRESULT hr = active.Acquire();
         if (SUCCEEDED(hr)) {
-            if (request.command == Command::Enable)
+            if (request.command == Command::Enable) {
                 material::ConfigureGlass(request.glass);
+                material::ConfigureCorners(request.corners);
+            }
             hr = session.Start();
             if (FAILED(hr))
                 active.Release();
@@ -58,14 +62,14 @@ Response ProcessRequest(DiagnosticsSession& session, ActiveModule& active, const
             return response;
         }
     }
-    Response response = UiDispatcher::Configure(request);
+    Response response = UiSession::Configure(request);
     if (request.command == Command::Disable && SUCCEEDED(response.result)) {
         response.result = session.Stop();
         if (SUCCEEDED(response.result)) {
-            response.result = UiDispatcher::ClearElements();
+            response.result = UiSession::ClearElements();
         }
         if (SUCCEEDED(response.result)) {
-            response = UiDispatcher::Configure(Request{});
+            response = UiSession::Configure(Request{});
             active.Release();
         }
     }
@@ -120,7 +124,8 @@ DWORD WINAPI RunModule(void* parameter) noexcept {
                 if (SUCCEEDED(result)) {
                     if (request.magic != ProtocolMagic || request.version != ProtocolVersion ||
                         request.command < Command::Enable || request.command > Command::Observe ||
-                        !request.settings.IsValid() || !request.glass.IsValid()) {
+                        (request.flags & ~EffectFlags) || !request.settings.IsValid() ||
+                        !request.glass.IsValid() || !request.corners.IsValid()) {
                         response.result = E_INVALIDARG;
                     } else {
                         response = ProcessRequest(*session, active, request);
@@ -155,7 +160,7 @@ DWORD WINAPI RunModule(void* parameter) noexcept {
     return 0;
 }
 
-}
+} // namespace
 
 HRESULT StartModule(IUnknown* site) {
     if (started.exchange(true)) {
@@ -187,4 +192,4 @@ HRESULT StartModule(IUnknown* site) {
     return S_OK;
 }
 
-}
+} // namespace glass

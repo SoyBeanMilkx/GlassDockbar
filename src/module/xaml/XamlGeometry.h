@@ -15,6 +15,20 @@ struct Size {
 struct Rect {
     float x, y, width, height;
 };
+inline constexpr IID LayoutInformationId = {
+    0xcf06cf99, 0x58e9, 0x4682, {0x83, 0x26, 0x50, 0xca, 0xab, 0x65, 0xed, 0x7c}};
+struct ILayoutInformationStatics : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE GetLayoutExceptionElement(IInspectable*, IInspectable**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetLayoutSlot(IFrameworkElement*, Rect*) = 0;
+};
+inline constexpr IID UIElement10Id = {
+    0xd531c629, 0xad2c, 0x5f6b, {0xad, 0xcf, 0xfb, 0x87, 0x28, 0x7d, 0x18, 0xd7}};
+struct Vector3 {
+    float x, y, z;
+};
+struct IUIElement10 : IInspectable {
+    virtual HRESULT STDMETHODCALLTYPE get_ActualOffset(Vector3* value) = 0;
+};
 struct IGeneralTransform : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_Inverse(IGeneralTransform** value) = 0;
     virtual HRESULT STDMETHODCALLTYPE TransformPoint(Point point, Point* value) = 0;

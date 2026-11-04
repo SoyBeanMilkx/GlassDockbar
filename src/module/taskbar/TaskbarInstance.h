@@ -18,7 +18,7 @@ public:
     ~TaskbarInstance();
     TaskbarInstance(const TaskbarInstance&) = delete;
     TaskbarInstance& operator=(const TaskbarInstance&) = delete;
-    HRESULT Apply(const Settings& settings);
+    HRESULT Apply(const Settings& settings, bool dockEnabled = true);
     HRESULT Restore();
     unsigned FrameCount() const;
     unsigned StyledCount() const;
@@ -29,6 +29,8 @@ public:
 private:
     ElementRole Role(const Element& element) const;
     void OnChanged(ElementChange change, const Element& element);
+    HRESULT ApplyDock(const Settings& settings);
+    HRESULT RestoreDock();
     HRESULT ApplyGroups(const Settings& settings);
     HRESULT ApplyOverflows(const Settings& settings);
     ElementRegistry& m_elements;

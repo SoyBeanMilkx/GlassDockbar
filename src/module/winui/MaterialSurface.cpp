@@ -1,6 +1,7 @@
 #include "MaterialSurface.h"
 #include "CompositionBrush.h"
 #include "DrawingSurface.h"
+#include "material/Appearance.h"
 #include <algorithm>
 
 namespace glass::winui {
@@ -18,8 +19,13 @@ HRESULT MaterialSurface::Placement(material::win32::SurfacePlacement& placement)
     HRESULT hr = Geometry(m_geometry.Get(), host, bounds);
     if (hr != S_OK)
         return hr;
-    placement = {host,         bounds.x,      bounds.y,
-                 bounds.width, bounds.height, std::min({8.0, bounds.width / 2.0, bounds.height / 2.0})};
+    placement = {
+        host,
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        std::min({material::CornerRadius(SurfaceCorner::Menu), bounds.width / 2.0, bounds.height / 2.0})};
     placement.matchDisplayRate = true;
     // Keep the antialiased fringe inside the native rounded clip.
     placement.edgeInset = 1.5f;

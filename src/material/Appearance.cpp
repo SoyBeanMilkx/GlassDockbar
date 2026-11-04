@@ -1,28 +1,45 @@
 #include "Appearance.h"
 #include <atomic>
+#include <mutex>
 
 namespace glass::material {
 namespace {
-std::atomic<GlassSettings> appearance{GlassSettings{}};
-static_assert(decltype(appearance)::is_always_lock_free);
+SurfaceSettings appearance;
+std::mutex appearanceMutex;
+std::atomic<CornerSettings> corners{CornerSettings{}};
+static_assert(decltype(corners)::is_always_lock_free);
 }
 
-bool ConfigureGlass(const GlassSettings& settings) {
+bool ConfigureGlass(const SurfaceSettings& settings) {
     if (!settings.IsValid())
         return false;
-    appearance.store(settings, std::memory_order_relaxed);
+    std::lock_guard lock(appearanceMutex);
+    appearance = settings;
     return true;
 }
 
+bool ConfigureComponentGlass(GlassComponent component, const GlassSettings& settings) {
+    if (component >= GlassComponent::Count || !settings.IsValid())
+        return false;
+    std::lock_guard lock(appearanceMutex);
+    appearance[component] = settings;
+    return true;
+}
+
+bool ConfigureCorners(const CornerSettings& settings) {
+    if (!settings.IsValid())
+        return false;
+    corners.store(settings, std::memory_order_relaxed);
+    return true;
+}
+
+double CornerRadius(SurfaceCorner surface) {
+    return corners.load(std::memory_order_relaxed)[surface];
+}
+
 GlassStyle ResolveGlassStyle(GlassStyle style) {
-    auto settings = appearance.load(std::memory_order_relaxed);
-    if (settings.maskColor != GlassSettings::AutoColor) {
-        style.tint[0] = ((settings.maskColor >> 16) & 0xFF) / 255.0f;
-        style.tint[1] = ((settings.maskColor >> 8) & 0xFF) / 255.0f;
-        style.tint[2] = (settings.maskColor & 0xFF) / 255.0f;
-    }
-    style.tint[3] = settings.maskOpacity;
-    return style;
+    std::lock_guard lock(appearanceMutex);
+    return ResolveGlassStyle(style, appearance[style.component]);
 }
 
 }

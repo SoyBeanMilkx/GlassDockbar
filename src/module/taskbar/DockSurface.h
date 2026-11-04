@@ -9,16 +9,17 @@
 namespace glass {
 
 class DockSurface {
-  public:
+public:
     ~DockSurface();
     explicit DockSurface(std::function<void()> invalidate = {});
-    DockSurface(const DockSurface &) = delete;
-    DockSurface &operator=(const DockSurface &) = delete;
-    HRESULT Apply(const Element &parent, const Element &tray, const Settings &settings, double height);
+    DockSurface(const DockSurface&) = delete;
+    DockSurface& operator=(const DockSurface&) = delete;
+    HRESULT Apply(const Element& parent, const Element& tray, const Settings& settings, double width,
+                  double height);
     HRESULT Restore();
-    void Anchor(const Element &button);
+    void Anchor(const Element& button);
 
-  private:
+private:
     PanelChild m_surface;
     PanelChild m_separator;
     SizeObserver m_size;
@@ -26,6 +27,8 @@ class DockSurface {
     window::PopupAnchor m_anchor;
     std::function<void()> m_invalidate;
     double m_height = -1;
+    double m_width = -1;
+    double m_radius = -1;
     bool m_liquid = false;
     bool m_materialFailed = false;
 };

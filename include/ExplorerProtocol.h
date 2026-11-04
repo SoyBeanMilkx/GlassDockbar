@@ -3,6 +3,7 @@
 #include <windows.h>
 
 namespace glass::explorer {
+inline constexpr wchar_t ModuleName[] = L"glassExplorer.dll";
 enum Command : WPARAM {
     Disable,
     Enable,
@@ -21,9 +22,9 @@ enum Command : WPARAM {
     ProfileStart,
     ProfileStop
 };
-inline constexpr wchar_t WindowProperty[] = L"GlassDockbar.Explorer.v44";
+inline constexpr wchar_t WindowProperty[] = L"GlassDockbar.Explorer.v46";
 inline UINT ControlMessage() {
-    return RegisterWindowMessageW(L"GlassDockbar.Explorer.Control.v44");
+    return RegisterWindowMessageW(L"GlassDockbar.Explorer.Control.v46");
 }
 inline constexpr UINT FrameMessage = WM_APP + 0x6b1;
 inline constexpr CLSID TapClsid = {

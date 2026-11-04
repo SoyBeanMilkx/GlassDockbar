@@ -2,7 +2,8 @@
 #define ____FIReference_1_boolean_INTERFACE_DEFINED__
 #include "MaterialSurface.h"
 #include "PositionObserver.h"
-#include "UiDispatcher.h"
+#include "UiTasks.h"
+#include "module/elements/Element.h"
 #include "XamlGeometry.h"
 #include "utils/Logging.h"
 #include <roapi.h>
@@ -155,7 +156,7 @@ HRESULT MaterialSurface::Apply(IInspectable* target, const material::win32::Surf
         std::weak_ptr<State> weak = m_state;
         DWORD thread = GetCurrentThreadId();
         HRESULT hr = m_state->live.Start(current, style, [weak, thread](HRESULT) {
-            UiDispatcher::Post(thread, [weak] {
+            UiTasks::Post(thread, [weak] {
                 if (auto state = weak.lock(); state && state->active && state->invalidate) {
                     state->invalidate();
                 }

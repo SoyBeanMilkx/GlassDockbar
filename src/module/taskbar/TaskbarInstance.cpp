@@ -80,7 +80,7 @@ ElementRole TaskbarInstance::Role(const Element& element) const {
     return ElementRole::None;
 }
 
-HRESULT TaskbarInstance::Apply(const Settings& settings) {
+HRESULT TaskbarInstance::Apply(const Settings& settings, bool dockEnabled) {
     if (m_applying) {
         return S_OK;
     }
@@ -91,6 +91,18 @@ HRESULT TaskbarInstance::Apply(const Settings& settings) {
             value = false;
         }
     } guard{m_applying};
+    HRESULT hr = dockEnabled ? ApplyDock(settings) : RestoreDock();
+    if (FAILED(hr))
+        return hr;
+    if (!dockEnabled)
+        return m_position.Restore();
+    double height = settings.height;
+    for (const auto& [id, group] : m_groups)
+        height = std::max(height, group->Height());
+    return m_position.Apply(settings.bottomDistance, height);
+}
+
+HRESULT TaskbarInstance::ApplyDock(const Settings& settings) {
     for (auto it = m_applied.begin(); it != m_applied.end();) {
         Element element = m_elements.Get(it->first);
         if (!m_elements.IsInScope(it->first) || Role(element) != it->second) {
@@ -132,9 +144,6 @@ HRESULT TaskbarInstance::Apply(const Settings& settings) {
     if (SUCCEEDED(result)) {
         result = ApplyGroups(settings);
     }
-    if (SUCCEEDED(result) && FrameCount()) {
-        result = m_position.Apply(settings.lift);
-    }
     if (SUCCEEDED(result))
         result = ApplyOverflows(settings);
     return result;
@@ -148,7 +157,7 @@ HRESULT TaskbarInstance::ApplyOverflows(const Settings& settings) {
             active.insert(background.Id());
             auto& surface = m_overflows[background.Id()];
             if (!surface)
-                surface = std::make_unique<OverflowSurface>(background, m_invalidate);
+                surface = std::make_unique<OverflowSurface>(m_elements, background, m_invalidate);
             HRESULT hr = surface->Apply(settings);
             if (FAILED(hr))
                 return hr;
@@ -222,7 +231,13 @@ HRESULT TaskbarInstance::Restore() {
     if (m_applying) {
         return HRESULT_FROM_WIN32(ERROR_BUSY);
     }
-    HRESULT result = m_position.Restore();
+    HRESULT dock = RestoreDock();
+    HRESULT position = m_position.Restore();
+    return FAILED(dock) ? dock : position;
+}
+
+HRESULT TaskbarInstance::RestoreDock() {
+    HRESULT result = S_OK;
     for (auto& [id, surface] : m_overflows) {
         HRESULT hr = surface->Restore();
         if (FAILED(hr))

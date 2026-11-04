@@ -1,4 +1,5 @@
 #include "DockSurface.h"
+#include "material/SurfaceStyle.h"
 #include "module/xaml/GlassBrush.h"
 #include "utils/Logging.h"
 #include <algorithm>
@@ -18,7 +19,7 @@ HWND TaskbarWindow() {
             wchar_t type[64]{};
             GetClassNameW(window, type, std::size(type));
             if (!wcscmp(type, L"Shell_TrayWnd") || !wcscmp(type, L"Shell_SecondaryTrayWnd")) {
-                auto &result = *reinterpret_cast<Result *>(value);
+                auto& result = *reinterpret_cast<Result*>(value);
                 result.window = window;
                 ++result.count;
             }
@@ -33,17 +34,17 @@ HWND TaskbarWindow() {
 DockSurface::DockSurface(std::function<void()> invalidate)
     : m_material(invalidate), m_invalidate(std::move(invalidate)) {}
 
-DockSurface::~DockSurface() { Restore(); }
+DockSurface::~DockSurface() {
+    Restore();
+}
 
-HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Settings &settings,
+HRESULT DockSurface::Apply(const Element& parent, const Element& tray, const Settings& settings, double width,
                            double height) {
     if (!m_surface.Object()) {
-        auto padding = std::to_wstring(-settings.padding);
-        auto markup =
-            L"<Border Name=\"GlassDockbarSurface\" Grid.Column=\"1\" Grid.ColumnSpan=\"3\" "
-            L"Canvas.ZIndex=\"-1\" IsHitTestVisible=\"False\" VerticalAlignment=\"Top\" Margin=\"" +
-            padding + L",0," + padding + L",0\"><Border.Background>" + AcrylicMarkup(settings) +
-            L"</Border.Background></Border>";
+        auto markup = L"<Border Name=\"GlassDockbarSurface\" Grid.Column=\"0\" Grid.ColumnSpan=\"5\" "
+                      L"Canvas.ZIndex=\"-1\" IsHitTestVisible=\"False\" VerticalAlignment=\"Center\" "
+                      L"HorizontalAlignment=\"Center\"><Border.Background>" +
+                      AcrylicMarkup(settings) + L"</Border.Background></Border>";
         PropertyValue parsed;
         HRESULT hr = ParseSetter(L"FrameworkElement.Tag", markup, true, parsed);
         if (SUCCEEDED(hr)) {
@@ -56,15 +57,14 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
             return hr;
         }
     }
-    if (!m_separator.Object()) {
+    if (tray.Id() && !m_separator.Object()) {
         PropertyValue parsed;
-        HRESULT hr =
-            ParseSetter(L"FrameworkElement.Tag",
-                        L"<Border Name=\"GlassDockbarSeparator\" Grid.Column=\"2\" Width=\"3\" "
-                        L"HorizontalAlignment=\"Center\" VerticalAlignment=\"Top\" Margin=\"0,8,0,0\" "
-                        L"CornerRadius=\"1.5\" IsHitTestVisible=\"False\" Opacity=\"0.25\" "
-                        L"Background=\"{ThemeResource SystemControlForegroundBaseHighBrush}\"/>",
-                        true, parsed);
+        HRESULT hr = ParseSetter(L"FrameworkElement.Tag",
+                                 L"<Border Name=\"GlassDockbarSeparator\" Grid.Column=\"2\" Width=\"3\" "
+                                 L"HorizontalAlignment=\"Center\" VerticalAlignment=\"Center\" "
+                                 L"CornerRadius=\"1.5\" IsHitTestVisible=\"False\" Opacity=\"0.25\" "
+                                 L"Background=\"{ThemeResource SystemControlForegroundBaseHighBrush}\"/>",
+                                 true, parsed);
         if (SUCCEEDED(hr)) {
             hr = m_separator.Attach(parent, parsed.value.Get());
         }
@@ -72,13 +72,14 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
             return hr;
         }
     }
-    if (m_height != height) {
+    double radius = std::min({settings.cornerRadius, height / 2, width / 2});
+    if (m_height != height || m_width != width || m_radius != radius) {
         ComPtr<xaml::IDependencyObject> surface;
         HRESULT hr = m_surface.Object()->QueryInterface(xaml::DependencyObjectId,
-                                                        reinterpret_cast<void **>(surface.GetAddressOf()));
-        for (const auto &[property, value] :
-             {std::pair{L"FrameworkElement.Height", height},
-              std::pair{L"Border.CornerRadius", std::min(settings.cornerRadius, height / 2)}}) {
+                                                        reinterpret_cast<void**>(surface.GetAddressOf()));
+        for (const auto& [property, value] :
+             {std::pair{L"FrameworkElement.Height", height}, std::pair{L"FrameworkElement.Width", width},
+              std::pair{L"Border.CornerRadius", radius}}) {
             PropertyValue parsed;
             if (SUCCEEDED(hr)) {
                 hr = ParseSetter(property, std::to_wstring(value), false, parsed);
@@ -88,28 +89,30 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
             }
         }
         ComPtr<xaml::IFrameworkElement> separator;
-        if (SUCCEEDED(hr)) {
+        if (SUCCEEDED(hr) && m_separator.Object()) {
             hr = m_separator.Object()->QueryInterface(xaml::FrameworkElementId,
-                                                      reinterpret_cast<void **>(separator.GetAddressOf()));
+                                                      reinterpret_cast<void**>(separator.GetAddressOf()));
         }
-        if (SUCCEEDED(hr)) {
+        if (SUCCEEDED(hr) && separator) {
             hr = separator->put_Height(std::max(0.0, height - 16));
         }
         if (FAILED(hr)) {
             return hr;
         }
         m_height = height;
+        m_width = width;
+        m_radius = radius;
     }
     HRESULT hr = m_surface.Ensure();
-    if (SUCCEEDED(hr)) {
+    if (SUCCEEDED(hr) && m_separator.Object()) {
         hr = m_separator.Ensure();
     }
     ComPtr<xaml::IFrameworkElement> element;
     if (SUCCEEDED(hr)) {
         hr = m_surface.Object()->QueryInterface(xaml::FrameworkElementId,
-                                                reinterpret_cast<void **>(element.GetAddressOf()));
+                                                reinterpret_cast<void**>(element.GetAddressOf()));
     }
-    double width = 0;
+    width = 0;
     if (SUCCEEDED(hr)) {
         hr = element->get_ActualWidth(&width);
     }
@@ -126,9 +129,8 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
     }
     bool liquid = false;
     if (SUCCEEDED(hr) && host && !m_materialFailed) {
-        material::win32::SurfacePlacement placement{
-            host,         bounds.x,      bounds.y,
-            bounds.width, bounds.height, std::min(settings.cornerRadius, height / 2)};
+        material::win32::SurfacePlacement placement{host,         bounds.x,      bounds.y,
+                                                    bounds.width, bounds.height, radius};
         material::GlassStyle style;
         ElementBounds trayBounds;
         if (SUCCEEDED(tray.Bounds(trayBounds)) && trayBounds.width > 0) {
@@ -136,7 +138,7 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
             constexpr float feather = 24;
             placement.blurRegion = {start, -feather, bounds.width - start + feather,
                                     bounds.height + 2 * feather, feather};
-            style.regionBlurRadius = 18;
+            style = material::DockStyle();
         }
         hr = m_material.Apply(m_surface.Object(), placement, style);
         liquid = hr == S_OK;
@@ -148,7 +150,7 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
     if (liquid != m_liquid) {
         ComPtr<xaml::IDependencyObject> surface;
         hr = m_surface.Object()->QueryInterface(xaml::DependencyObjectId,
-                                                reinterpret_cast<void **>(surface.GetAddressOf()));
+                                                reinterpret_cast<void**>(surface.GetAddressOf()));
         PropertyValue fill;
         if (SUCCEEDED(hr)) {
             hr = ParseSetter(L"Border.Background",
@@ -166,10 +168,10 @@ HRESULT DockSurface::Apply(const Element &parent, const Element &tray, const Set
     return S_OK;
 }
 
-void DockSurface::Anchor(const Element &button) {
+void DockSurface::Anchor(const Element& button) {
     ElementBounds bounds;
     HWND host = TaskbarWindow();
-    if (!host || !m_surface.Object() || FAILED(button.Bounds(bounds)) || bounds.width <= 0) {
+    if (!host || !m_surface.Object()) {
         m_anchor.Reset();
         return;
     }
@@ -178,6 +180,12 @@ void DockSurface::Anchor(const Element &button) {
     if (SUCCEEDED(m_surface.Object()->TransformToVisual(nullptr, transform.GetAddressOf())) &&
         SUCCEEDED(transform->TransformPoint({0, 0}, &top))) {
         double scale = GetDpiForWindow(host) / 96.0;
+        if (FAILED(button.Bounds(bounds)) || bounds.width <= 0) {
+            RECT client{};
+            GetClientRect(host, &client);
+            bounds.x = client.right / (2 * scale);
+            bounds.width = 0;
+        }
         m_anchor.Publish(host, {static_cast<LONG>(std::lround((bounds.x + bounds.width / 2) * scale)),
                                 static_cast<LONG>(std::lround(top.y * scale))});
     }
@@ -197,6 +205,8 @@ HRESULT DockSurface::Restore() {
     }
     if (SUCCEEDED(hr)) {
         m_height = -1;
+        m_width = -1;
+        m_radius = -1;
         m_liquid = false;
         m_materialFailed = false;
     }
