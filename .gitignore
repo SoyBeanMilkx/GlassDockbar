@@ -1,5 +1,7 @@
 .idea/
 cmake-build-*/
 build/
+test/
+tests/
 
 /src/preview/
