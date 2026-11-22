@@ -22,7 +22,11 @@ public:
     }
 
 private:
+    HRESULT Connect();
+    void Disconnect();
+    HRESULT ReadFrame();
     HRESULT Exchange(CaptureRequest request);
+    LUID m_adapter{};
     Handle m_pipe;
     HANDLE m_stop = nullptr;
     d3d11::ComPtr<ID3D11Device> m_device;

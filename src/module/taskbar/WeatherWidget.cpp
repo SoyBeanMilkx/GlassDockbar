@@ -1,7 +1,7 @@
 #include "WeatherWidget.h"
 #include "module/xaml/Automation.h"
 #include "module/xaml/XamlGeometry.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <cwctype>
 #include <unordered_set>

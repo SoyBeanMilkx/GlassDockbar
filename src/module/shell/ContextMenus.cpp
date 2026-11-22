@@ -5,7 +5,7 @@
 #include "module/winui/MaterialSurface.h"
 #include "module/winui/PresentationGate.h"
 #include "module/xaml/Callback.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <MenuProtocol.h>
 #include <algorithm>
 #include <commctrl.h>

@@ -3,8 +3,10 @@
 #include "BackdropVertexShader.h"
 #include "SurfaceHost.h"
 #include "utils/AppContainer.h"
+#include "utils/ComTimeout.h"
 #include <algorithm>
 #include <dwmapi.h>
+#include <optional>
 #include <unordered_set>
 
 namespace glass::material::win32 {
@@ -69,6 +71,13 @@ BOOL CALLBACK Collect(HWND window, LPARAM value) noexcept {
 }
 
 } // namespace
+
+DesktopBackdrop::~DesktopBackdrop() {
+    if (!m_captures.empty()) {
+        ComTimeout timeout(2000);
+        m_captures.clear();
+    }
+}
 
 HRESULT DesktopBackdrop::Initialize(ID3D11Device* device, HANDLE stop) {
     std::wstring container;
@@ -135,8 +144,12 @@ HRESULT DesktopBackdrop::RefreshSources(HWND host, const RECT& region, bool& dir
     }
     dirty |= list.windows != m_order;
     m_order = std::move(list.windows);
+    std::optional<ComTimeout> cleanup;
     std::erase_if(m_captures, [&](const auto& entry) {
-        return std::find(m_order.begin(), m_order.end(), entry.first) == m_order.end();
+        bool remove = std::find(m_order.begin(), m_order.end(), entry.first) == m_order.end();
+        if (remove && !cleanup)
+            cleanup.emplace(2000);
+        return remove;
     });
     return S_OK;
 }
@@ -263,6 +276,7 @@ void DesktopBackdrop::Suspend() {
         m_remote->Suspend();
         return;
     }
+    ComTimeout timeout(2000);
     m_captures.clear();
     m_order.clear();
     m_scene = {};

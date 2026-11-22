@@ -1,10 +1,11 @@
 #include "ModuleFile.h"
 #include "BundleResources.h"
+#include "app/diag/Service.h"
+#include "diag/Log.h"
 #include "utils/AppContainer.h"
 #include "utils/Compression.h"
 #include "utils/FileHash.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include <aclapi.h>
 #include <restartmanager.h>
 #include <sddl.h>
@@ -23,7 +24,9 @@ HRESULT UpdateFailure(const std::filesystem::path& path, HRESULT result) {
         return result;
     struct Session {
         DWORD handle;
-        ~Session() { RmEndSession(handle); }
+        ~Session() {
+            RmEndSession(handle);
+        }
     } cleanup{session};
     const wchar_t* filename = path.c_str();
     if (RmRegisterResources(session, 1, &filename, 0, nullptr, 0, nullptr) != ERROR_SUCCESS)
@@ -37,9 +40,8 @@ HRESULT UpdateFailure(const std::filesystem::path& path, HRESULT result) {
     count = needed;
     if (RmGetList(session, &needed, &count, users.data(), &reasons) != ERROR_SUCCESS || !count)
         return result;
-    for (UINT index=0; index<count; ++index)
-        Log(L"Module is in use by " + std::wstring(users[index].strAppName) + L" (PID " +
-            std::to_wstring(users[index].Process.dwProcessId) + L")");
+    for (UINT index = 0; index < count; ++index)
+        Log(L"Module is in use (PID " + std::to_wstring(users[index].Process.dwProcessId) + L")");
     return HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION);
 }
 
@@ -147,9 +149,13 @@ HRESULT SaveHashes(const std::filesystem::path& directory) {
         std::wstring_view name(module.name);
         text += std::string(hex.begin(), hex.end()) + "  " + std::string(name.begin(), name.end()) + "\n";
     }
-    return Publish(directory / L"hashes.txt", [&](const wchar_t* temporary) {
-        return WriteBytes(temporary, {reinterpret_cast<const BYTE*>(text.data()), text.size()});
-    });
+    auto manifest = directory / L"hashes.txt";
+    std::span bytes(reinterpret_cast<const BYTE*>(text.data()), text.size());
+    FileDigest current{}, expected{};
+    if (SUCCEEDED(HashFile(manifest, current)) && SUCCEEDED(HashBytes(bytes, expected)) &&
+        current == expected)
+        return S_OK;
+    return Publish(manifest, [&](const wchar_t* temporary) { return WriteBytes(temporary, bytes); });
 }
 
 HRESULT AllowRead(const std::filesystem::path& path, const std::wstring& sid) {
@@ -181,6 +187,12 @@ HRESULT AllowRead(const std::filesystem::path& path, const std::wstring& sid) {
 
 }
 
+HRESULT RefreshModuleHashes(const std::filesystem::path& directory) {
+    DirectoryLock lock;
+    HRESULT hr = lock.Acquire(directory);
+    return FAILED(hr) ? hr : SaveHashes(directory);
+}
+
 HRESULT ModuleFileDigest(const std::filesystem::path& source, FileDigest& digest) {
     ModuleSource input;
     HRESULT hr = input.Open(source);
@@ -189,6 +201,9 @@ HRESULT ModuleFileDigest(const std::filesystem::path& source, FileDigest& digest
 
 HRESULT PrepareModuleFile(DWORD processId, const std::filesystem::path& source,
                           std::filesystem::path& target) {
+    HRESULT logging = diag::PrepareHost(processId);
+    if (FAILED(logging))
+        diag::Write(diag::Level::Warning, "module", "log.access", diag::Code::HResult(logging));
     target.clear();
     std::wstring sid;
     HRESULT hr = AppContainerSid(processId, sid);

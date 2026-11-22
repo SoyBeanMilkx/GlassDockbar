@@ -1,7 +1,8 @@
 #include "TrayLayout.h"
 #include "DockLayout.h"
+#include "LayoutError.h"
 #include "module/xaml/XamlGeometry.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -206,12 +207,15 @@ HRESULT TrayLayout::Apply(const Element& root, const TrayMetrics& metrics) {
     }
     m_retiredScales.clear();
     HRESULT hr = m_properties.RestoreRetired();
-    if (SUCCEEDED(hr))
-        hr = m_grid.Apply(root, {L"Auto"}, {L"*", std::to_wstring(metrics.clock)});
-    if (SUCCEEDED(hr) && !m_visibility.property)
+    if (FAILED(hr))
+        return LayoutError("tray.restore.properties", root, hr);
+    hr = m_grid.Apply(root, {L"Auto"}, {L"*", std::to_wstring(metrics.clock)});
+    if (FAILED(hr))
+        return LayoutError("tray.rows", root, hr);
+    if (!m_visibility.property)
         hr = ParseSetter(L"UIElement.Visibility", L"Visible", false, m_visibility);
     if (FAILED(hr))
-        return hr;
+        return LayoutError("tray.parse.visibility", root, hr);
     for (const auto& element : m_elements.Find({L"", L"", root.Id()})) {
         ElementInfo info;
         element.Describe(info);
@@ -224,13 +228,13 @@ HRESULT TrayLayout::Apply(const Element& root, const TrayMetrics& metrics) {
                                                     : std::stod(rule.value))
                       : m_properties.Ensure(element, rule.property, rule.value, rule.objectValue);
             if (FAILED(hr))
-                return hr;
+                return LayoutError("tray.property", element, hr, rule.property);
         }
         if (Glyph(info.type) && NativeContent(m_elements, info.parent)) {
             double height = metrics.height - 2 * metrics.verticalPadding - metrics.clock;
             hr = ScaleContent(element, std::clamp(height - 2 * metrics.iconPadding, 1.0, 16.0));
             if (FAILED(hr))
-                return hr;
+                return LayoutError("tray.glyph.scale", element, hr);
         }
     }
     return Arrange(root, metrics);
@@ -267,10 +271,11 @@ HRESULT TrayLayout::Arrange(const Element& root, const TrayMetrics& metrics) {
         if (!m_observers.contains(element.Id())) {
             auto observer = std::make_unique<Observation>();
             HRESULT hr = observer->size.Attach(element, m_invalidate);
-            if (SUCCEEDED(hr))
-                hr = observer->visibility.Attach(element, m_visibility.property.Get(), m_invalidate);
             if (FAILED(hr))
-                return hr;
+                return LayoutError("tray.item.observe.size", element, hr);
+            hr = observer->visibility.Attach(element, m_visibility.property.Get(), m_invalidate);
+            if (FAILED(hr))
+                return LayoutError("tray.item.observe.visibility", element, hr);
             m_observers.emplace(element.Id(), std::move(observer));
         }
         double width = Width(element);
@@ -289,10 +294,12 @@ HRESULT TrayLayout::Arrange(const Element& root, const TrayMetrics& metrics) {
     }
     double width = std::max(widths[0], widths[1]) + 2 * metrics.horizontalPadding;
     HRESULT hr = m_properties.Ensure(root, L"FrameworkElement.Width", std::to_wstring(width));
+    if (FAILED(hr))
+        return LayoutError("tray.width", root, hr);
     auto place = [&](const Element& element, double x) {
         return m_properties.Ensure(element, L"FrameworkElement.Margin", std::to_wstring(x) + L",0,0,0");
     };
-    for (unsigned row = 0; SUCCEEDED(hr) && row < rows.size(); ++row) {
+    for (unsigned row = 0; row < rows.size(); ++row) {
         double x = 0;
         bool previous = false;
         for (const auto& item : rows[row]) {
@@ -300,7 +307,7 @@ HRESULT TrayLayout::Arrange(const Element& root, const TrayMetrics& metrics) {
                 x += metrics.footerGap;
             hr = place(item.element, x);
             if (FAILED(hr))
-                break;
+                return LayoutError("tray.item.place", item.element, hr);
             x += item.width;
             previous |= item.width > 0;
         }

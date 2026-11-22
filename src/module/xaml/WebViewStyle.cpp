@@ -1,6 +1,6 @@
 #define ____FIReference_1_boolean_INTERFACE_DEFINED__
 #include "WebViewStyle.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <windows.foundation.h>
 #include <winstring.h>
 

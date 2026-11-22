@@ -1,6 +1,6 @@
 #include "VisualTreeWatcher.h"
 #include "module/UiSession.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 
 namespace glass {
 

@@ -1,0 +1,6 @@
+#pragma once
+
+namespace glass::diag {
+inline constexpr char Version[] = "@PROJECT_VERSION@";
+inline constexpr char Revision[] = "@GLASS_REVISION@";
+}

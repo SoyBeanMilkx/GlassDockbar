@@ -18,14 +18,14 @@ public:
         std::wstring message;
         Recovery recovery = Recovery::None;
     };
-    explicit EffectController(std::filesystem::path directory);
+    explicit EffectController(std::filesystem::path executable);
     ~EffectController();
     bool Busy() const;
     void Begin(Action action, HWND owner = nullptr);
     std::optional<Result> Poll();
 
 private:
-    std::filesystem::path m_directory;
+    std::filesystem::path m_executable;
     std::thread m_worker;
     std::mutex m_mutex;
     std::optional<Result> m_result;

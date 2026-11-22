@@ -2,7 +2,7 @@
 #include "AlphaText.h"
 #include "ScrollBarPaint.h"
 #include "module/hooks/HookManager.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <array>
 #include <atomic>

@@ -1,7 +1,7 @@
 #include "QuickSettings.h"
 #include "material/Appearance.h"
 #include "module/xaml/XamlHost.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include "window/PopupAnchor.h"
 #include <cmath>
 #include <commctrl.h>

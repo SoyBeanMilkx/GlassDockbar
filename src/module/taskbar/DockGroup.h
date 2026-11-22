@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DockSurface.h"
+#include "TaskListWidth.h"
 #include "TrayLayout.h"
 #include "WeatherWidget.h"
 #include "module/elements/PropertyStore.h"
@@ -46,7 +47,9 @@ private:
     SizeObserver m_parentSize;
     SizeObserver m_frameSize;
     SizeObserver m_traySize;
+    TaskListWidth m_taskListWidth;
     HRESULT m_weatherResult = S_OK;
+    bool m_compactTray = false;
     bool m_initialized = false;
     double m_contentHeight = 48;
     double m_height = 60;

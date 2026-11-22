@@ -1,5 +1,5 @@
 #include "DiagnosticsLifetime.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 
 namespace glass {
 
@@ -9,10 +9,8 @@ void DiagnosticsLifetime::Attach(IXamlDiagnostics* diagnostics) {
     }
     constexpr IID runtimeId = {0x735941a2, 0x3ee3, 0x495a, {0x8d, 0xa9, 0x97, 0x26, 0x27, 0x00, 0x30, 0x75}};
     HRESULT hr = diagnostics->QueryInterface(runtimeId, reinterpret_cast<void**>(m_runtime.GetAddressOf()));
+    diag::Interface("diagnostics.runtime", runtimeId, hr, L"IXamlDiagnostics", false);
     m_checked = true;
-    if (FAILED(hr)) {
-        Log(L"Diagnostic cache cleanup is unavailable on this system", hr);
-    }
 }
 
 void DiagnosticsLifetime::Retire(std::uint64_t source) {

@@ -1,5 +1,6 @@
 #include "Pipe.h"
 #include "AppContainer.h"
+#include "diag/Span.h"
 #include <sddl.h>
 #include <vector>
 
@@ -20,6 +21,22 @@ std::wstring ControlPipeName(DWORD processId, const std::wstring& sid) {
            L"\\" + leaf;
 }
 
+DWORD OpenControlPipe(const std::wstring& name, Handle& pipe) {
+    auto deadline = GetTickCount64() + 1000;
+    for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64()) {
+        if (!WaitNamedPipeW(name.c_str(), static_cast<DWORD>(deadline - now)))
+            return GetLastError();
+        pipe.Reset(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OVERLAPPED, nullptr));
+        if (pipe)
+            return ERROR_SUCCESS;
+        DWORD error = GetLastError();
+        if (error != ERROR_PIPE_BUSY)
+            return error;
+    }
+    return ERROR_SEM_TIMEOUT;
+}
+
 }
 
 HRESULT Transfer(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout) {
@@ -37,10 +54,12 @@ HRESULT Transfer(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout)
         if (error != ERROR_IO_PENDING) {
             return HRESULT_FROM_WIN32(error);
         }
-        if (WaitForSingleObject(event.Get(), timeout) != WAIT_OBJECT_0) {
+        DWORD wait = WaitForSingleObject(event.Get(), timeout);
+        if (wait != WAIT_OBJECT_0) {
+            DWORD reason = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
             CancelIoEx(pipe, &operation);
             GetOverlappedResult(pipe, &operation, &count, TRUE);
-            return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            return HRESULT_FROM_WIN32(reason);
         }
         if (!GetOverlappedResult(pipe, &operation, &count, FALSE)) {
             return HRESULT_FROM_WIN32(GetLastError());
@@ -50,36 +69,52 @@ HRESULT Transfer(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout)
 }
 
 HRESULT Exchange(DWORD processId, const Request& request, Response& response, bool* connected) {
+    diag::Activity activity;
+    diag::Span span("ipc", "exchange", processId);
     if (connected)
         *connected = false;
     std::wstring sid;
     HRESULT identity = AppContainerSid(processId, sid);
     if (FAILED(identity))
-        return identity;
+        return span.End(identity);
     auto name = ControlPipeName(processId, sid);
-    if (!WaitNamedPipeW(name.c_str(), 1000)) {
-        return HRESULT_FROM_WIN32(GetLastError());
-    }
-    Handle pipe(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                            FILE_FLAG_OVERLAPPED, nullptr));
-    if (!pipe) {
-        return HRESULT_FROM_WIN32(GetLastError());
+    Handle pipe;
+    DWORD error = OpenControlPipe(name, pipe);
+    if (error != ERROR_SUCCESS) {
+        bool missing = (request.command == Command::Status || request.command == Command::Disable) &&
+                       (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
+        auto level = missing ? diag::Level::Trace : diag::Level::Warning;
+        if (diag::Enabled(level))
+            diag::Write(level, "ipc", "connect", diag::Code::HResult(HRESULT_FROM_WIN32(error)),
+                        L"target_pid=" + std::to_wstring(processId));
+        if (error == ERROR_SEM_TIMEOUT)
+            error = ERROR_TIMEOUT;
+        return span.End(HRESULT_FROM_WIN32(error), missing);
     }
     ULONG serverId = 0;
     if (!GetNamedPipeServerProcessId(pipe.Get(), &serverId) || serverId != processId) {
-        return E_ACCESSDENIED;
+        return span.End(E_ACCESSDENIED);
     }
     if (connected)
         *connected = true;
     Request copy = request;
+    copy.operation = diag::Current().operation;
+    copy.parent = diag::Current().parent;
     HRESULT result = Transfer(pipe.Get(), &copy, sizeof(copy), true);
     if (SUCCEEDED(result)) {
         result = Transfer(pipe.Get(), &response, sizeof(response), false, 15000);
     }
     if (SUCCEEDED(result) && response.magic != ProtocolMagic) {
-        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+        return span.End(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
     }
-    return FAILED(result) ? result : response.result;
+    result = FAILED(result) ? result : response.result;
+    if (request.command != Command::Status || FAILED(result))
+        diag::Write(FAILED(result) ? diag::Level::Error : diag::Level::Info, "ipc", "response",
+                    diag::Code::HResult(result),
+                    L"target_pid=" + std::to_wstring(processId) + L" command=" +
+                        std::to_wstring(static_cast<unsigned>(request.command)) + L" protocol=" +
+                        std::to_wstring(ProtocolVersion));
+    return span.End(result);
 }
 
 Handle CreateControlPipe(DWORD processId) {

@@ -1,7 +1,7 @@
 #include "UiSession.h"
-#include "xaml/UiTasks.h"
+#include "diag/Log.h"
 #include "module/elements/ElementTree.h"
-#include "utils/Logging.h"
+#include "xaml/UiTasks.h"
 #include <algorithm>
 #include <mutex>
 #include <stdexcept>
@@ -23,7 +23,8 @@ bool enabled = false;
 thread_local UiSession* current = nullptr;
 
 HRESULT Send(HWND window, UINT message, WPARAM parameter, DWORD_PTR& result) {
-    if (!SendMessageTimeoutW(window, message, parameter, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result)) {
+    if (!SendMessageTimeoutW(window, message, parameter, static_cast<LPARAM>(diag::Current().operation),
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result)) {
         return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     }
     return S_OK;
@@ -136,6 +137,7 @@ LRESULT CALLBACK UiSession::WindowProc(HWND window, UINT message, WPARAM wParam,
     }
     try {
         if (self && (message == UpdateMessage || message == ConfigureMessage)) {
+            diag::Activity activity({static_cast<std::uint64_t>(lParam), 0});
             self->m_pending = false;
             if (message == ConfigureMessage && static_cast<Command>(wParam) == Command::Dump) {
                 self->m_elements.Prune();
@@ -210,6 +212,8 @@ Response UiSession::Configure(const Request& request) {
                 hr = static_cast<HRESULT>(value);
             }
             if (FAILED(hr)) {
+                diag::Write(diag::Level::Error, "ui", "configure", diag::Code::HResult(hr),
+                            L"target_tid=" + std::to_wstring(route.threadId));
                 response.result = hr;
                 ++response.failures;
             }
@@ -230,7 +234,7 @@ Response UiSession::Configure(const Request& request) {
     }
     if ((request.command == Command::Enable || request.command == Command::Observe) &&
         SUCCEEDED(response.result) && !response.taskbars) {
-        response.result = HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        response.result = S_FALSE;
     }
     return response;
 }

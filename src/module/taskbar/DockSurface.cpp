@@ -1,7 +1,7 @@
 #include "DockSurface.h"
 #include "material/SurfaceStyle.h"
 #include "module/xaml/GlassBrush.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <cmath>
 

@@ -2,10 +2,11 @@
 #include "CaptureChannel.h"
 #include "DesktopBackdrop.h"
 #include "SceneEvent.h"
+#include "SharedFrame.h"
+#include "diag/Log.h"
+#include "diag/Span.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include <algorithm>
-#include <atomic>
 #include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <roapi.h>
@@ -28,69 +29,6 @@ void CALLBACK SceneChanged(HWINEVENTHOOK, DWORD event, HWND window, LONG object,
         SetEvent(currentScene->wake);
     }
 }
-
-struct SharedFrame {
-    HANDLE process = nullptr;
-    HANDLE remote = nullptr;
-    ComPtr<ID3D11Texture2D> texture;
-    ComPtr<IDXGIKeyedMutex> mutex;
-
-    ~SharedFrame() {
-        Reset();
-    }
-    void Reset() {
-        if (remote) {
-            HANDLE local = nullptr;
-            if (DuplicateHandle(process, remote, GetCurrentProcess(), &local, 0, FALSE,
-                                DUPLICATE_CLOSE_SOURCE))
-                CloseHandle(local);
-            remote = nullptr;
-        }
-        mutex.Reset();
-        texture.Reset();
-    }
-
-    HRESULT Copy(ID3D11Device* device, ID3D11DeviceContext* context, const BackdropFrame& frame,
-                 CaptureResponse& response) {
-        ComPtr<ID3D11Resource> source;
-        frame.view->GetResource(source.GetAddressOf());
-        ComPtr<ID3D11Texture2D> sourceTexture;
-        HRESULT hr = source.As(&sourceTexture);
-        if (FAILED(hr))
-            return hr;
-        D3D11_TEXTURE2D_DESC desc{}, previous{};
-        sourceTexture->GetDesc(&desc);
-        if (texture)
-            texture->GetDesc(&previous);
-        if (!texture || previous.Width != desc.Width || previous.Height != desc.Height) {
-            Reset();
-            desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-            hr = device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
-            ComPtr<IDXGIResource1> resource;
-            HANDLE handle = nullptr;
-            if (SUCCEEDED(hr))
-                hr = texture.As(&resource);
-            if (SUCCEEDED(hr))
-                hr = resource->CreateSharedHandle(
-                    nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle);
-            Handle shared(handle);
-            if (SUCCEEDED(hr) && !DuplicateHandle(GetCurrentProcess(), shared.Get(), process, &remote, 0,
-                                                  FALSE, DUPLICATE_SAME_ACCESS))
-                hr = HRESULT_FROM_WIN32(GetLastError());
-            if (SUCCEEDED(hr))
-                hr = texture.As(&mutex);
-            if (FAILED(hr))
-                return hr;
-            response.texture = reinterpret_cast<UINT_PTR>(remote);
-        }
-        hr = mutex->AcquireSync(0, 1000);
-        if (hr != S_OK)
-            return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-        context->CopyResource(texture.Get(), source.Get());
-        context->Flush();
-        return mutex->ReleaseSync(1);
-    }
-};
 
 HRESULT CreateDevice(LUID luid, ID3D11Device** device, ID3D11DeviceContext** context) {
     ComPtr<IDXGIFactory1> factory;
@@ -124,7 +62,6 @@ void Serve(HANDLE pipe, HANDLE process, DWORD processId, HANDLE stop) {
     ComPtr<ID3D11DeviceContext> context;
     DesktopBackdrop backdrop;
     SharedFrame shared;
-    shared.process = process;
     Handle wake;
     SceneEvents scene;
     currentScene = &scene;
@@ -142,7 +79,7 @@ void Serve(HANDLE pipe, HANDLE process, DWORD processId, HANDLE stop) {
             currentScene = nullptr;
         }
     } hooks{objects, foreground};
-    HRESULT ready = objects && foreground ? RequestBorderlessCapture(stop) : E_FAIL;
+    HRESULT ready = objects && foreground ? S_OK : E_FAIL;
     while (WaitForSingleObject(stop, 0) != WAIT_OBJECT_0) {
         CaptureRequest request;
         if (FAILED(CaptureTransfer(pipe, &request, sizeof(request), false, stop, INFINITE)))
@@ -164,8 +101,10 @@ void Serve(HANDLE pipe, HANDLE process, DWORD processId, HANDLE stop) {
                          r.bottom - static_cast<long long>(r.top) <= 16384;
             response.result = valid ? ready : E_INVALIDARG;
             if (SUCCEEDED(response.result) && !device) {
-                response.result =
-                    CreateDevice(request.adapter, device.GetAddressOf(), context.GetAddressOf());
+                response.result = RequestBorderlessCapture(stop);
+                if (SUCCEEDED(response.result))
+                    response.result =
+                        CreateDevice(request.adapter, device.GetAddressOf(), context.GetAddressOf());
                 if (SUCCEEDED(response.result))
                     response.result = backdrop.Initialize(device.Get());
                 HANDLE event = nullptr;
@@ -186,12 +125,13 @@ void Serve(HANDLE pipe, HANDLE process, DWORD processId, HANDLE stop) {
             response.allocations = backdrop.Allocations();
             if (response.result == S_OK) {
                 auto frame = backdrop.Frame();
-                response.updated = fresh || !shared.texture;
+                response.updated = fresh || !shared.Ready();
                 response.revision = frame.revision;
                 response.originX = frame.originX;
                 response.originY = frame.originY;
                 if (response.updated)
-                    response.result = shared.Copy(device.Get(), context.Get(), frame, response);
+                    response.result =
+                        shared.Copy(process, device.Get(), context.Get(), frame, response.texture);
             }
         }
         if (FAILED(CaptureTransfer(pipe, &response, sizeof(response), true, stop)))
@@ -202,8 +142,9 @@ void Serve(HANDLE pipe, HANDLE process, DWORD processId, HANDLE stop) {
 }
 
 struct CaptureService::State {
+    static constexpr DWORD MaxClients = 8;
     struct Client {
-        std::shared_ptr<std::atomic<bool>> done;
+        Handle done;
         std::thread thread;
     };
     DWORD processId = 0;
@@ -215,6 +156,9 @@ struct CaptureService::State {
     std::vector<Client> clients;
 
     ~State() {
+        diag::Write(diag::Level::Info, "capture", "service.stop.begin", {},
+                    L"target_pid=" + std::to_wstring(processId));
+        diag::Span shutdown("capture", "service.stop", processId);
         SetEvent(stop.Get());
         if (listener.joinable())
             listener.join();
@@ -228,11 +172,30 @@ struct CaptureService::State {
         SECURITY_ATTRIBUTES attributes{sizeof(attributes), security, FALSE};
         return Handle(
             CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 8,
-                             4096, 4096, 0, &attributes));
+                             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                             MaxClients + 1, 4096, 4096, 0, &attributes));
+    }
+
+    bool WaitForSlot() {
+        if (clients.size() == MaxClients) {
+            HANDLE events[MaxClients + 2]{stop.Get(), process.Get()};
+            for (size_t i = 0; i < clients.size(); ++i)
+                events[i + 2] = clients[i].done.Get();
+            DWORD wait = WaitForMultipleObjects(MaxClients + 2, events, FALSE, INFINITE);
+            if (wait < WAIT_OBJECT_0 + 2 || wait >= WAIT_OBJECT_0 + MaxClients + 2)
+                return false;
+        }
+        std::erase_if(clients, [](auto& client) {
+            if (WaitForSingleObject(client.done.Get(), 0) != WAIT_OBJECT_0)
+                return false;
+            client.thread.join();
+            return true;
+        });
+        return true;
     }
 
     void Listen(Handle pipe) {
+        clients.reserve(MaxClients);
         while (pipe && WaitForSingleObject(stop.Get(), 0) != WAIT_OBJECT_0) {
             Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
             OVERLAPPED operation{};
@@ -252,30 +215,30 @@ struct CaptureService::State {
             } else
                 connected = connected || error == ERROR_PIPE_CONNECTED;
             ULONG clientId = 0;
-            std::erase_if(clients, [](auto& client) {
-                if (!client.done->load())
-                    return false;
-                client.thread.join();
-                return true;
-            });
-            if (connected && GetNamedPipeClientProcessId(pipe.Get(), &clientId) && clientId == processId &&
-                clients.size() < 8) {
-                auto done = std::make_shared<std::atomic<bool>>(false);
-                clients.push_back({done, std::thread([this, done, channel = std::move(pipe)] {
-                                       HRESULT apartment = RoInitialize(RO_INIT_MULTITHREADED);
-                                       if (SUCCEEDED(apartment)) {
-                                           SetThreadDpiAwarenessContext(
-                                               DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-                                           try {
-                                               Serve(channel.Get(), process.Get(), processId, stop.Get());
-                                           } catch (...) {
-                                               Log(L"Background capture client failed", E_FAIL);
-                                           }
-                                           RoUninitialize();
-                                       }
-                                       *done = true;
-                                   })});
+            if (connected && GetNamedPipeClientProcessId(pipe.Get(), &clientId) && clientId == processId) {
+                if (!WaitForSlot())
+                    break;
+                Handle done(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+                if (!done)
+                    break;
+                auto thread = std::thread([this, finished = done.Get(), channel = std::move(pipe)]() mutable {
+                    HRESULT apartment = RoInitialize(RO_INIT_MULTITHREADED);
+                    if (SUCCEEDED(apartment)) {
+                        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                        try {
+                            Serve(channel.Get(), process.Get(), processId, stop.Get());
+                        } catch (...) {
+                            Log(L"Background capture client failed", E_FAIL);
+                        }
+                        RoUninitialize();
+                    }
+                    DisconnectNamedPipe(channel.Get());
+                    channel.Reset();
+                    SetEvent(finished);
+                });
+                clients.push_back({std::move(done), std::move(thread)});
             }
+            pipe.Reset();
             pipe = NewPipe();
         }
     }

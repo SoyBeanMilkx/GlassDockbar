@@ -1,7 +1,7 @@
 #include "ExplorerWindow.h"
 #include "material/Appearance.h"
 #include "utils/GlassMessage.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <ExplorerProtocol.h>
 
 extern "C" __declspec(dllexport) LRESULT CALLBACK ExplorerHook(int code, WPARAM wParam, LPARAM lParam) {

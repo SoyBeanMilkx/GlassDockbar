@@ -1,5 +1,5 @@
 #include "SizeObserver.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <atomic>
 
 namespace glass {

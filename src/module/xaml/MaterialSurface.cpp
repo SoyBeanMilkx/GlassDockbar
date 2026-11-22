@@ -5,7 +5,7 @@
 #include "UiTasks.h"
 #include "module/elements/Element.h"
 #include "XamlGeometry.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <roapi.h>
 #include <windows.ui.composition.interop.h>
 #include <winstring.h>

@@ -2,6 +2,7 @@
 #include "DesktopBackdrop.h"
 #include "SceneEvent.h"
 #include "SurfaceVisibility.h"
+#include "diag/Log.h"
 #include "material/Appearance.h"
 #include "material/d3d11/GlassRenderer.h"
 #include "material/d3d11/SwapChain.h"
@@ -124,6 +125,8 @@ struct LiveSurface::State {
     std::thread worker;
     SurfaceVisibility visibility;
     bool observesScene = false;
+    ULONGLONG lastDiagnostic = 0;
+    diag::Context diagnosticContext = diag::Current();
 
     bool Covered(const Request& request, bool sceneDirty) {
         if (!observesScene)
@@ -177,6 +180,7 @@ struct LiveSurface::State {
     }
 
     void Run() noexcept {
+        diag::Activity activity(diagnosticContext);
         threadId = GetCurrentThreadId();
         HRESULT initialized = RoInitialize(RO_INIT_MULTITHREADED);
         if (FAILED(initialized)) {
@@ -377,6 +381,18 @@ struct LiveSurface::State {
                 }
             }
             captures = backdrop.CaptureCount();
+            if (diag::Enabled(diag::Level::Trace) && GetTickCount64() - lastDiagnostic >= 1000) {
+                wchar_t detail[512]{};
+                std::swprintf(detail, std::size(detail),
+                              L"surface=%p rect=%ld,%ld,%.1f,%.1f dpi=%u frames=%llu updates=%llu "
+                              L"pending=%llu captures=%u submit_us=%llu present_us=%llu resizes=%llu",
+                              static_cast<void*>(current.window), origin.x, origin.y, current.width,
+                              current.height, dpi, frames.load(), updates.load(), pendingUpdates.load(),
+                              captures.load(), submitMicros.load(), presentMicros.load(),
+                              bufferResizes.load());
+                diag::Write(diag::Level::Trace, "render", "surface.stats", diag::Code::HResult(hr), detail);
+                lastDiagnostic = GetTickCount64();
+            }
             DWORD timeout = FAILED(hr) ? 1000 : (hr == S_FALSE && captures.load() ? 100 : INFINITE);
             DWORD wait = MsgWaitForMultipleObjectsEx(3, events, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             sceneDirty = wait == WAIT_OBJECT_0 + 2;
@@ -414,6 +430,10 @@ HRESULT LiveSurface::Start(const SurfacePlacement& placement, const GlassStyle& 
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                                    next->device.GetAddressOf(), nullptr, next->context.GetAddressOf());
+    diag::Write(FAILED(hr) ? diag::Level::Error : diag::Level::Info, "render", "device.create",
+                diag::Code::HResult(hr),
+                L"backend=d3d11 feature_level=" +
+                    std::to_wstring(SUCCEEDED(hr) ? next->device->GetFeatureLevel() : 0));
     ComPtr<ID3D11Multithread> multithread;
     if (SUCCEEDED(hr)) {
         hr = next->context.As(&multithread);

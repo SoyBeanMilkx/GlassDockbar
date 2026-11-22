@@ -74,7 +74,7 @@ HRESULT Element::Size(ElementSize &size) const {
     return FAILED(hr) ? hr : object->get_ActualHeight(&size.height);
 }
 
-HRESULT Element::LayoutSize(ElementSize& size) const {
+HRESULT Element::LayoutSlot(ElementBounds& bounds) const {
     ComPtr<xaml::IFrameworkElement> element;
     HRESULT hr = Resolve(xaml::FrameworkElementId, reinterpret_cast<void**>(element.GetAddressOf()));
     constexpr wchar_t type[] = L"Windows.UI.Xaml.Controls.Primitives.LayoutInformation";
@@ -90,7 +90,7 @@ HRESULT Element::LayoutSize(ElementSize& size) const {
     if (SUCCEEDED(hr))
         hr = layout->GetLayoutSlot(element.Get(), &slot);
     if (SUCCEEDED(hr))
-        size = {slot.width, slot.height};
+        bounds = {slot.x, slot.y, slot.width, slot.height};
     return hr;
 }
 

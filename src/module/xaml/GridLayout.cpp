@@ -1,5 +1,5 @@
 #include "GridLayout.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 
 namespace glass {
 
@@ -20,6 +20,20 @@ struct NativeGrid : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_RowDefinitions(DefinitionVector** value) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_ColumnDefinitions(DefinitionVector** value) = 0;
 };
+
+constexpr IID GridId = {0xfd104460, 0x2e15, 0x4ba3, {0x8b, 0x8f, 0xfa, 0x69, 0x3a, 0x41, 0x61, 0xe9}};
+
+HRESULT GridLayout::Supports(const Element& element, bool& supported) {
+    supported = false;
+    ComPtr<IInspectable> object;
+    HRESULT hr = element.Resolve(IID_PPV_ARGS(object.GetAddressOf()));
+    if (FAILED(hr))
+        return hr;
+    ComPtr<NativeGrid> grid;
+    hr = object->QueryInterface(GridId, reinterpret_cast<void**>(grid.GetAddressOf()));
+    supported = SUCCEEDED(hr);
+    return hr == E_NOINTERFACE ? S_OK : hr;
+}
 
 GridLayout::~GridLayout() {
     HRESULT hr = Restore();
@@ -80,9 +94,8 @@ HRESULT GridLayout::Apply(const Element& grid, const std::vector<std::wstring>& 
     if (m_columns.collection || m_rows.collection) {
         return S_OK;
     }
-    constexpr IID gridId = {0xfd104460, 0x2e15, 0x4ba3, {0x8b, 0x8f, 0xfa, 0x69, 0x3a, 0x41, 0x61, 0xe9}};
     ComPtr<NativeGrid> object;
-    HRESULT hr = grid.Resolve(gridId, reinterpret_cast<void**>(object.GetAddressOf()));
+    HRESULT hr = grid.Resolve(GridId, reinterpret_cast<void**>(object.GetAddressOf()));
     ComPtr<DefinitionVector> collection;
     if (SUCCEEDED(hr) && !columns.empty()) {
         hr = object->get_ColumnDefinitions(collection.GetAddressOf());

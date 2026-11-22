@@ -13,11 +13,12 @@ class ShellMonitor {
 public:
     ~ShellMonitor();
     HRESULT Start(const std::filesystem::path& module, const Request& request);
-    void Stop();
+    HRESULT Stop();
 
 private:
     Handle m_stop;
     std::thread m_thread;
+    HRESULT m_result = S_OK;
 };
 
 } // namespace glass

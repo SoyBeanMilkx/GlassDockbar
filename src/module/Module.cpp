@@ -1,11 +1,11 @@
 #include "Module.h"
+#include "diag/Log.h"
 #include "material/Appearance.h"
+#include "module/UiSession.h"
 #include "utils/FileHash.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include "utils/Pipe.h"
 #include "xaml/diagnostics/DiagnosticsSession.h"
-#include "module/UiSession.h"
 #include <atomic>
 #include <optional>
 #include <roapi.h>
@@ -45,6 +45,7 @@ private:
 };
 
 Response ProcessRequest(DiagnosticsSession& session, ActiveModule& active, const Request& request) {
+    diag::Activity activity({request.operation, request.parent});
     if (request.command == Command::Enable || request.command == Command::Observe) {
         HRESULT hr = active.Acquire();
         if (SUCCEEDED(hr)) {
@@ -74,6 +75,8 @@ Response ProcessRequest(DiagnosticsSession& session, ActiveModule& active, const
         }
     }
     response.watching = session.IsActive();
+    if (response.result == S_FALSE && !response.watching)
+        response.result = HRESULT_FROM_WIN32(ERROR_NOT_READY);
     return response;
 }
 

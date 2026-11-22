@@ -1,7 +1,7 @@
 #include "ContextMenus.h"
 #include "material/Appearance.h"
 #include "utils/GlassMessage.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <MenuProtocol.h>
 
 extern "C" __declspec(dllexport) LRESULT CALLBACK MenuHook(int code, WPARAM wParam, LPARAM lParam) {

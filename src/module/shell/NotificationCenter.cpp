@@ -1,6 +1,6 @@
 #include "NotificationCenter.h"
 #include "material/Appearance.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <commctrl.h>
 #include <unordered_set>
 

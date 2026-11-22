@@ -10,7 +10,7 @@ public:
     ~MenuSession();
     HRESULT Start(DWORD explorer, const std::filesystem::path& module, const GlassSettings& glass = {},
                   const CornerSettings& corners = {});
-    void Stop();
+    HRESULT Stop();
     static HRESULT Disable();
 
 private:

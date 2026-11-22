@@ -9,10 +9,25 @@ HRESULT RemoteBackdrop::Initialize(ID3D11Device* device, HANDLE stop) {
     m_device = device;
     device->GetImmediateContext(m_context.GetAddressOf());
     m_stop = stop;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC description{};
+    HRESULT hr = m_device.As(&dxgi);
+    if (SUCCEEDED(hr))
+        hr = dxgi->GetAdapter(adapter.GetAddressOf());
+    if (SUCCEEDED(hr))
+        hr = adapter->GetDesc(&description);
+    if (FAILED(hr))
+        return hr;
+    m_adapter = description.AdapterLuid;
+    return S_OK;
+}
+
+HRESULT RemoteBackdrop::Connect() {
     auto pipe = CapturePipe(GetCurrentProcessId());
     auto deadline = GetTickCount64() + 2000;
     do {
-        if (stop && WaitForSingleObject(stop, 0) == WAIT_OBJECT_0)
+        if (m_stop && WaitForSingleObject(m_stop, 0) == WAIT_OBJECT_0)
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         m_pipe.Reset(CreateFileW(pipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                  FILE_FLAG_OVERLAPPED, nullptr));
@@ -43,21 +58,21 @@ HRESULT RemoteBackdrop::Update(HWND host, const RECT& region, HANDLE wake, bool&
     request.region = region;
     request.sceneChanged = sceneChanged;
     request.matchDisplayRate = matchDisplayRate;
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<IDXGIAdapter> adapter;
-    DXGI_ADAPTER_DESC description{};
-    HRESULT hr = m_device.As(&dxgi);
-    if (SUCCEEDED(hr))
-        hr = dxgi->GetAdapter(adapter.GetAddressOf());
-    if (SUCCEEDED(hr))
-        hr = adapter->GetDesc(&description);
+    request.adapter = m_adapter;
+    HRESULT hr = m_pipe ? S_OK : Connect();
     if (FAILED(hr))
         return hr;
-    request.adapter = description.AdapterLuid;
     hr = Exchange(request);
-    if (hr != S_OK)
-        return hr;
-    updated = m_state.updated;
+    if (hr == S_OK && m_state.updated)
+        hr = ReadFrame();
+    if (FAILED(hr))
+        Disconnect();
+    updated = hr == S_OK && m_state.updated;
+    return hr;
+}
+
+HRESULT RemoteBackdrop::ReadFrame() {
+    HRESULT hr = S_OK;
     if (m_state.texture) {
         // The service owns this duplicated handle until the next allocation or disconnect.
         auto handle = reinterpret_cast<HANDLE>(m_state.texture);
@@ -69,8 +84,6 @@ HRESULT RemoteBackdrop::Update(HWND host, const RECT& region, HANDLE wake, bool&
         if (FAILED(hr))
             return hr;
     }
-    if (!updated)
-        return S_OK;
     if (!m_shared)
         return E_UNEXPECTED;
     D3D11_TEXTURE2D_DESC desc{};
@@ -82,16 +95,26 @@ HRESULT RemoteBackdrop::Update(HWND host, const RECT& region, HANDLE wake, bool&
     if (SUCCEEDED(hr))
         hr = mutex->AcquireSync(1, 1000);
     if (hr != S_OK)
-        return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        return FAILED(hr) ? hr
+                          : HRESULT_FROM_WIN32(hr == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_ABANDONED_WAIT_0);
     m_context->CopyResource(m_frame.Resource(), m_shared.Get());
     m_context->Flush();
     return mutex->ReleaseSync(0);
 }
 
+void RemoteBackdrop::Disconnect() {
+    m_pipe.Reset();
+    m_shared.Reset();
+    m_frame = {};
+    m_state = {};
+}
+
 void RemoteBackdrop::Suspend() {
     CaptureRequest request;
     request.command = CaptureCommand::Suspend;
-    Exchange(request);
+    if (m_pipe && FAILED(Exchange(request)))
+        m_pipe.Reset();
+    m_state = {};
     m_shared.Reset();
     m_frame = {};
 }

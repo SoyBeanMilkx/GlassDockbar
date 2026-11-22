@@ -1,8 +1,8 @@
 #include "SettingsPages.h"
 #include "SettingsFields.h"
 #include "preview/PreviewCatalog.h"
-#include <commctrl.h>
 #include <algorithm>
+#include <commctrl.h>
 
 namespace glass::gui {
 void SettingsPages::Create(HWND content, HWND appearance, const CreateControl& create) {
@@ -49,6 +49,9 @@ void SettingsPages::Create(HWND content, HWND appearance, const CreateControl& c
     }
     Label(L"内容自适应缩放", L"等比放大图标与托盘，保留固定内边距", IDC_ADAPTIVE_CONTENT, 1);
     Add(L"BUTTON", L"内容自适应缩放", IDC_ADAPTIVE_CONTENT, BS_AUTOCHECKBOX | WS_TABSTOP, 1);
+    Label(L"添加到 Windows 启动项", L"登录时在后台启用已保存的效果", IDC_STARTUP, 1);
+    Add(L"BUTTON", L"添加到 Windows 启动项", IDC_STARTUP, BS_AUTOCHECKBOX | WS_TABSTOP, 1);
+    Add(L"BUTTON", L"系统启动设置", IDC_STARTUP_ACTION, BS_PUSHBUTTON | WS_TABSTOP, 1);
     Label(L"窗口最大化时", L"选择窗口与 Dock 的相处方式", IDC_MAXIMIZE, 1);
     Add(L"COMBOBOX", L"窗口最大化时", IDC_MAXIMIZE,
         CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP, 1);
@@ -60,12 +63,14 @@ void SettingsPages::Create(HWND content, HWND appearance, const CreateControl& c
     for (const auto* name : {L"直角", L"小圆角 · 4 DIP", L"圆角 · 8 DIP"})
         SendMessageW(corners, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
     Add(L"BUTTON", L"查看许可", IDC_LICENSES, BS_PUSHBUTTON | WS_TABSTOP, 2);
+    Add(L"BUTTON", L"详细记录 5 分钟", IDC_DIAG_DETAIL, BS_PUSHBUTTON | WS_TABSTOP, 2);
+    Add(L"BUTTON", L"导出诊断包", IDC_DIAG_EXPORT, BS_PUSHBUTTON | WS_TABSTOP, 2);
 }
 
 int SettingsPages::Height(int page) {
     return page == 0   ? AppearanceTop - 100 + AppearanceHeight
            : page == 1 ? CornersTop - 100 + 58 * static_cast<int>(std::size(CornerFields)) + 40
-                       : 348;
+                       : 560;
 }
 RECT SettingsPages::Rect(int x, int y, int width, int height) const {
     return {Scale(x), Scale(y), Scale(x + width), Scale(y + height)};
@@ -126,10 +131,14 @@ void SettingsPages::Layout(int page, int width) {
         Row(IDC_ADAPTIVE_CONTENT, 362);
         Row(IDC_MAXIMIZE, BehaviorTop, 64);
         Row(IDC_WINDOW_GAP, BehaviorTop + 64, 64);
+        Row(IDC_STARTUP, StartupTop);
+        Place(IDC_STARTUP_ACTION, width - Margin - 216, StartupTop + 12, 126, 34);
         for (int row = 0; row < static_cast<int>(std::size(CornerFields)); ++row)
             Row(CornerFields[row], CornersTop + row * 58);
     } else {
         Place(IDC_LICENSES, m_width - 174, 378, 118, 36);
+        Place(IDC_DIAG_DETAIL, left + 24, 582, 160, 36);
+        Place(IDC_DIAG_EXPORT, left + 200, 582, 132, 36);
     }
 }
 void SettingsPages::Field(HDC dc, int id, int invalid) const {
@@ -187,6 +196,8 @@ void SettingsPages::Paint(HDC dc, int invalid, GlassComponent component) const {
         heading(BehaviorTop - 32, L"窗口行为 · 仅在 Dock 开启时生效");
         card(BehaviorTop, 128);
         Field(dc, IDC_WINDOW_GAP, invalid);
+        heading(StartupTop - 32, L"启动");
+        card(StartupTop, 58);
         heading(CornersTop - 32, L"各区域圆角");
         card(CornersTop, 58 * static_cast<int>(std::size(CornerFields)));
         for (int row = 0; row < static_cast<int>(std::size(CornerFields)); ++row) {
@@ -216,6 +227,12 @@ void SettingsPages::Paint(HDC dc, int invalid, GlassComponent component) const {
                      Font::TitleMedium);
         m_theme.Text(dc, Rect(left + 24, 397, width - 200, 20), L"查看第三方组件的版权与许可声明",
                      m_theme.Colors().Muted, Font::BodyMedium);
+        card(474, 170);
+        m_theme.Text(dc, Rect(left + 24, 494, width - 48, 24), L"问题诊断", m_theme.Colors().Text,
+                     Font::TitleMedium);
+        m_theme.Text(dc, Rect(left + 24, 528, width - 48, 42),
+                     L"遇到问题时开启详细记录，复现后导出诊断包\n仅保存到本机，发送前可以自行检查内容",
+                     m_theme.Colors().Muted, Font::BodyMedium, DT_LEFT | DT_WORDBREAK);
     }
     RestoreDC(dc, saved);
 }

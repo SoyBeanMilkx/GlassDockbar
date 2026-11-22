@@ -1,7 +1,7 @@
 #include "PopupGlass.h"
 #include "GlassBrush.h"
 #include "module/elements/ElementRegistry.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 
 namespace glass {

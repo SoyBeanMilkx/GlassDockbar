@@ -1,6 +1,6 @@
 #define ____FIReference_1_boolean_INTERFACE_DEFINED__
 #include "BackdropOverride.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <windows.ui.composition.h>
 
 namespace glass::winui {

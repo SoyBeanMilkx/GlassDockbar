@@ -1,7 +1,7 @@
 #include "DesktopLayout.h"
 #include "MaximizedLayout.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>

@@ -1,6 +1,8 @@
 #include "EffectProcess.h"
 #include "ReadySignal.h"
-#include "utils/Logging.h"
+#include "diag/Format.h"
+#include "diag/Log.h"
+#include "diag/Span.h"
 #include <objbase.h>
 #include <shellapi.h>
 #include <stdexcept>
@@ -33,12 +35,19 @@ EffectState ReadEffectState() {
     return controller ? EffectState::Pending : EffectState::Stopped;
 }
 
-void RunEffectProcess(const std::filesystem::path& directory, EffectCommand action, HWND owner,
+void RunEffectProcess(const std::filesystem::path& executable, EffectCommand action, HWND owner,
                       bool elevated) {
+    diag::Activity activity;
+    diag::Span span("gui", "controller.command");
+    auto failure = [&](DWORD code, std::string detail) {
+        span.End(HRESULT_FROM_WIN32(code));
+        return ProcessError(code, std::move(detail));
+    };
     const wchar_t* option = action == EffectCommand::Enable    ? L"--enable"
                             : action == EffectCommand::Disable ? L"--disable"
                                                                : L"--update-modules";
     bool enable = action == EffectCommand::Enable;
+    auto directory = executable.parent_path();
     auto log = directory / L"logs" /
                (enable                             ? L"gui-enable.log"
                 : action == EffectCommand::Disable ? L"gui-disable.log"
@@ -49,13 +58,15 @@ void RunEffectProcess(const std::filesystem::path& directory, EffectCommand acti
         std::filesystem::create_directories(log.parent_path());
         output.Reset(CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes,
                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!output)
+            throw failure(GetLastError(), "Cannot open controller output log");
         input.Reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes,
                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (!output || !input)
-            throw std::system_error(GetLastError(), std::system_category(), "Open controller log");
+        if (!input)
+            throw failure(GetLastError(), "Cannot open controller input");
     }
-    auto executable = directory / L"GlassDockbar.exe";
-    auto command = L"\"" + executable.wstring() + L"\" " + option;
+    auto parameters = std::wstring(option) + L" --diag-parent=" + std::to_wstring(diag::Current().operation);
+    auto command = L"\"" + executable.wstring() + L"\" " + parameters;
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -70,7 +81,7 @@ void RunEffectProcess(const std::filesystem::path& directory, EffectCommand acti
         launch.hwnd = owner;
         launch.lpVerb = L"runas";
         launch.lpFile = executable.c_str();
-        launch.lpParameters = option;
+        launch.lpParameters = parameters.c_str();
         launch.lpDirectory = directory.c_str();
         launch.nShow = SW_HIDE;
         BOOL started = ShellExecuteExW(&launch);
@@ -78,14 +89,16 @@ void RunEffectProcess(const std::filesystem::path& directory, EffectCommand acti
         if (SUCCEEDED(apartment))
             CoUninitialize();
         if (!started || !launch.hProcess)
-            throw std::system_error(error ? error : ERROR_INVALID_HANDLE, std::system_category(),
-                                    "Start elevated module update");
+            throw failure(error ? error : ERROR_INVALID_HANDLE, "Cannot start elevated module update");
         process.hProcess = launch.hProcess;
     } else if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                                nullptr, directory.c_str(), &startup, &process)) {
-        throw std::system_error(GetLastError(), std::system_category(), "Start effects controller");
+        throw failure(GetLastError(), "Cannot start effects controller");
     }
     Handle worker(process.hProcess), thread(process.hThread);
+    diag::Write(diag::Level::Info, "gui", "controller.spawn", {},
+                L"target_pid=" + std::to_wstring(GetProcessId(worker.Get())) + L" command=" + option +
+                    L" image=" + executable.filename().wstring());
     bool update = action == EffectCommand::Update;
     ULONGLONG deadline = GetTickCount64() + (enable ? 30000 : update ? 180000 : 90000);
     for (;;) {
@@ -98,21 +111,22 @@ void RunEffectProcess(const std::filesystem::path& directory, EffectCommand acti
             if (!enable && code == 0)
                 return;
             auto details = elevated ? std::string{} : ReadOutput(log);
-            Log(L"Settings controller command failed", E_FAIL);
-            throw std::system_error(code ? code : ERROR_PROCESS_ABORTED, std::system_category(),
-                                    details.empty() ? "Effects controller exited before completion"
-                                                    : details);
+            diag::Write(diag::Level::Error, "gui", "controller.exit", diag::Code::Exit(code));
+            throw failure(code ? code : ERROR_PROCESS_ABORTED,
+                          (details.empty() ? "Effects controller exited before completion" : details) +
+                              "\nExit code: " + diag::Hex(code));
         }
         if (wait == WAIT_FAILED || GetTickCount64() >= deadline) {
+            auto error = wait == WAIT_FAILED ? GetLastError() : ERROR_TIMEOUT;
             // Request an orderly stop if startup never became ready.
             if (enable) {
                 Handle stop(OpenEventW(EVENT_MODIFY_STATE, FALSE, SessionObjectName(L"Stop").c_str()));
                 if (stop)
                     SetEvent(stop.Get());
             }
-            throw std::runtime_error(
-                update ? "Module update timed out; see gui-update.log and module logs"
-                       : "Effects controller timed out; see gui-enable.log / gui-disable.log");
+            throw failure(error, update
+                                     ? "Module update timed out; see gui-update.log and module logs"
+                                     : "Effects controller timed out; see gui-enable.log / gui-disable.log");
         }
     }
 }

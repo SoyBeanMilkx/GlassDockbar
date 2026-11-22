@@ -1,6 +1,7 @@
 #include "DockGroup.h"
 #include "DockLayout.h"
-#include "utils/Logging.h"
+#include "LayoutError.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <cmath>
 
@@ -29,10 +30,7 @@ bool DockGroup::Matches(const Element& tray) const {
 HRESULT DockGroup::Set(const Element& element, const std::wstring& property, const std::wstring& value,
                        bool objectValue) {
     HRESULT hr = m_properties.Ensure(element, property, value, objectValue);
-    if (FAILED(hr)) {
-        Log(L"Dock group property: " + property, hr);
-    }
-    return hr;
+    return FAILED(hr) ? LayoutError("group.property", element, hr, property) : hr;
 }
 
 HRESULT DockGroup::Initialize() {
@@ -48,34 +46,36 @@ HRESULT DockGroup::Initialize() {
     ElementSize frameSize;
     if (SUCCEEDED(m_frame.Size(frameSize)) && frameSize.height > 0)
         m_contentHeight = frameSize.height;
-    if (!m_tray.Id()) {
-        hr = m_frameSize.Attach(m_frame, m_invalidate);
-        if (SUCCEEDED(hr) && m_parent.Id()) {
-            hr = m_parentSize.Attach(m_parent, m_invalidate);
+    if (m_tray.Id()) {
+        auto roots = m_elements.Find({L"", L"SystemTrayFrameGrid", m_tray.Id()});
+        if (roots.empty())
+            return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        m_trayRoot = roots.front();
+        hr = GridLayout::Supports(m_trayRoot, m_compactTray);
+        if (FAILED(hr))
+            return LayoutError("tray.probe.grid", m_trayRoot, hr);
+        if (!m_compactTray) {
+            ElementInfo root;
+            m_trayRoot.Describe(root);
+            diag::Write(diag::Level::Info, "dock.layout", "tray.native", {}, root.type);
         }
-        m_initialized = SUCCEEDED(hr);
-        return hr;
-    }
-    ElementQuery query;
-    query.ancestor = m_tray.Id();
-    query.name = L"SystemTrayFrameGrid";
-    auto roots = m_elements.Find(query);
-    if (roots.empty()) {
-        return HRESULT_FROM_WIN32(ERROR_NOT_READY);
-    }
-    m_trayRoot = roots.front();
-    hr = m_parentLayout.Apply(m_parent, {L"*", L"Auto", std::to_wstring(DockSectionGap), L"Auto", L"*"});
-    if (SUCCEEDED(hr)) {
-        hr = m_parentSize.Attach(m_parent, m_invalidate);
-    }
-    if (SUCCEEDED(hr)) {
-        hr = m_frameSize.Attach(m_frame, m_invalidate);
-    }
-    if (SUCCEEDED(hr)) {
+        hr = m_parentLayout.Apply(m_parent, {L"*", L"Auto", std::to_wstring(DockSectionGap), L"Auto", L"*"});
+        if (FAILED(hr))
+            return LayoutError("group.columns", m_parent, hr);
         hr = m_traySize.Attach(m_tray, m_invalidate);
+        if (FAILED(hr))
+            return LayoutError("tray.observe.size", m_tray, hr);
     }
-    m_initialized = SUCCEEDED(hr);
-    return hr;
+    if (m_parent.Id()) {
+        hr = m_parentSize.Attach(m_parent, m_invalidate);
+        if (FAILED(hr))
+            return LayoutError("parent.observe.size", m_parent, hr);
+    }
+    hr = m_frameSize.Attach(m_frame, m_invalidate);
+    if (FAILED(hr))
+        return LayoutError("frame.observe.size", m_frame, hr);
+    m_initialized = true;
+    return S_OK;
 }
 
 HRESULT DockGroup::Arrange() {
@@ -121,7 +121,7 @@ HRESULT DockGroup::ScaleContent(const Element& element, ElementSize size, double
               horizontal + L"," + vertical + L"," + horizontal + L"," + vertical}}) {
         HRESULT hr = m_contentProperties.Ensure(element, rule.property, rule.value, rule.objectValue);
         if (FAILED(hr))
-            return hr;
+            return LayoutError("content.scale", element, hr, rule.property);
     }
     return S_OK;
 }
@@ -146,12 +146,12 @@ HRESULT DockGroup::Apply(const Settings& settings) {
     m_parent.Size(parentSize);
     // ActualWidth can temporarily include oversized Auto columns after icons
     // change. Fit against the assigned viewport, never that expanded content.
-    ElementSize allocated;
-    if (SUCCEEDED(m_parent.LayoutSize(allocated)) && allocated.width > 0)
+    ElementBounds allocated;
+    if (SUCCEEDED(m_parent.LayoutSlot(allocated)) && allocated.width > 0)
         parentSize.width = allocated.width;
     TrayMetrics metrics;
     metrics.height = std::max(48.0, m_contentHeight);
-    if (m_tray.Id()) {
+    if (m_compactTray) {
         if (SUCCEEDED(m_weatherResult)) {
             m_weatherResult = m_weather.Apply(m_frame, m_trayRoot, metrics.clock);
             if (FAILED(m_weatherResult)) {
@@ -170,9 +170,16 @@ HRESULT DockGroup::Apply(const Settings& settings) {
         }
     }
     double gap = m_tray.Id() ? DockSectionGap : 0;
+    auto lists = m_elements.Find({L"", L"TaskbarFrameRepeater", m_frame.Id()});
+    hr = m_taskListWidth.Observe(lists.empty() ? Element{} : lists.front(), m_elements, m_invalidate);
+    if (FAILED(hr))
+        return LayoutError("frame.observe.items", m_frame, hr);
     if (parentSize.width > 0) {
         double available = std::max(160.0, parentSize.width - traySize.width - gap - 2 * DockHorizontalInset);
         hr = Set(m_frame, L"FrameworkElement.MaxWidth", std::to_wstring(std::floor(available)));
+        if (SUCCEEDED(hr))
+            hr = Set(m_frame, L"FrameworkElement.MinWidth",
+                     std::to_wstring(std::min(m_taskListWidth.Width(), std::floor(available))));
         if (FAILED(hr)) {
             return hr;
         }
@@ -205,7 +212,7 @@ HRESULT DockGroup::Apply(const Settings& settings) {
         return hr;
     hr = m_surface.Apply(m_parent, m_trayRoot, settings, geometry.width, geometry.height);
     if (FAILED(hr))
-        return hr;
+        return LayoutError("surface.apply", m_parent, hr);
     ElementQuery query;
     query.ancestor = m_frame.Id();
     query.name = L"BackgroundFill";
@@ -236,6 +243,7 @@ HRESULT DockGroup::Apply(const Settings& settings) {
 }
 
 HRESULT DockGroup::Restore() {
+    m_taskListWidth.Reset();
     m_parentSize.Reset();
     m_frameSize.Reset();
     m_traySize.Reset();

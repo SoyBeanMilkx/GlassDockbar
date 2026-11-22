@@ -6,7 +6,7 @@
 #include "material/Appearance.h"
 #include "material/SurfaceStyle.h"
 #include "material/win32/WindowSurface.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include "window/WindowFrame.h"
 #include <ExplorerProtocol.h>
 #include <atomic>

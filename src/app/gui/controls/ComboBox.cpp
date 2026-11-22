@@ -9,7 +9,12 @@ namespace {
 class ComboBox final : public Control {
 public:
     ComboBox(HWND window, const SettingsTheme& theme) : Control(window, theme), m_popup(window, theme) {}
-    void DrawItem(const DRAWITEMSTRUCT& item) const {
+    void DrawItem(const DRAWITEMSTRUCT& item) {
+        if (item.itemState & ODS_COMBOBOXEDIT) {
+            Repaint();
+            Render(item.hDC);
+            return;
+        }
         FillRect(item.hDC, &item.rcItem, theme.Brush());
         if (item.itemID == static_cast<UINT>(-1))
             return;

@@ -1,7 +1,7 @@
 #include "ExplorerService.h"
 #include "ExplorerMonitor.h"
 #include "ModuleFile.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <ExplorerProtocol.h>
 #include <bit>
 
@@ -64,7 +64,7 @@ HRESULT ExplorerService::Start(const std::filesystem::path& path, const GlassSet
         return hr;
     }
     try {
-        m_thread = std::thread([module, hook, glass, corners, event = stop.Get()] {
+        m_thread = std::thread([this, module, hook, glass, corners, event = stop.Get()] {
             HRESULT hr = E_FAIL;
             try {
                 hr = WatchExplorer(module, hook, event, glass, corners);
@@ -80,6 +80,7 @@ HRESULT ExplorerService::Start(const std::filesystem::path& path, const GlassSet
             }
             if (FAILED(hr))
                 Log(L"Explorer service stopped", hr);
+            m_result = hr;
             FreeLibrary(module);
             SetEvent(event);
         });
@@ -101,11 +102,12 @@ void ExplorerService::Wait() {
         WaitForSingleObject(m_stop.Get(), INFINITE);
 }
 
-void ExplorerService::Stop() {
+HRESULT ExplorerService::Stop() {
     RequestStop();
     if (m_thread.joinable())
         m_thread.join();
     m_stop.Reset();
+    return std::exchange(m_result, S_OK);
 }
 
 HRESULT ExplorerService::Disable() {

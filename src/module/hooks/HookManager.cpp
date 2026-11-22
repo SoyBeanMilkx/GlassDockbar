@@ -1,5 +1,5 @@
 #include "HookManager.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <MinHook.h>
 
 namespace glass {

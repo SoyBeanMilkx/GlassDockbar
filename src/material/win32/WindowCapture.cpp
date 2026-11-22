@@ -1,6 +1,8 @@
 // MinGW aliases boolean and BYTE, duplicating an unused WinRT generic specialization.
 #define ____FIReference_1_boolean_INTERFACE_DEFINED__
 #include "WindowCapture.h"
+#include "diag/Span.h"
+#include "utils/ComTimeout.h"
 #include "utils/Handle.h"
 #include <atomic>
 #include <bit>
@@ -28,11 +30,12 @@ template <class T> HRESULT Factory(const wchar_t* name, REFIID id, ComPtr<T>& va
     return hr;
 }
 
-void Close(IUnknown* object) {
+HRESULT Close(IUnknown* object) {
     ComPtr<ABI::Windows::Foundation::IClosable> closable;
-    if (object && SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(closable.GetAddressOf())))) {
-        closable->Close();
-    }
+    if (!object)
+        return S_OK;
+    HRESULT result = object->QueryInterface(IID_PPV_ARGS(closable.GetAddressOf()));
+    return FAILED(result) ? result : closable->Close();
 }
 
 struct AccessOperation : IInspectable {
@@ -175,12 +178,29 @@ struct WindowCapture::State {
     Texture crop;
 
     ~State() {
+        ComTimeout timeout(2000);
+        if (FAILED(timeout.Status()))
+            Log(L"Cannot enable capture cleanup cancellation", timeout.Status());
         if (subscribed) {
             pool->remove_FrameArrived(token);
         }
+        texture.Reset();
         Close(frame.Get());
-        Close(session.Get());
-        Close(pool.Get());
+        frame.Reset();
+        if (context)
+            context->Flush();
+        {
+            diag::Span close("capture", "session.close", process);
+            close.End(Close(session.Get()));
+            session.Reset();
+        }
+        {
+            diag::Span close("capture", "pool.close", process);
+            close.End(Close(pool.Get()));
+            pool.Reset();
+        }
+        item.Reset();
+        wrapped.Reset();
     }
 };
 

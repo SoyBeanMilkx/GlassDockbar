@@ -1,7 +1,7 @@
 #include "StartMenu.h"
 #include "material/Appearance.h"
 #include "material/SurfaceStyle.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <commctrl.h>
 
 namespace glass {

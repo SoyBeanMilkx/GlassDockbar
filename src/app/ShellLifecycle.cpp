@@ -1,8 +1,9 @@
 #include "ShellLifecycle.h"
+#include "diag/Log.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include <appmodel.h>
 #include <shobjidl.h>
+#include <string>
 #include <vector>
 #include <wrl/client.h>
 

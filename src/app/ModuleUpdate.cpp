@@ -1,8 +1,8 @@
 #include "ModuleUpdate.h"
 #include "BundleResources.h"
 #include "ModuleFile.h"
+#include "diag/Log.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include <restartmanager.h>
 #include <vector>
 
@@ -22,15 +22,7 @@ public:
         m_open = result == ERROR_SUCCESS;
         return HRESULT_FROM_WIN32(result);
     }
-    HRESULT Files(const std::filesystem::path& directory) {
-        std::vector<std::wstring> paths;
-        for (const auto& module : BundledModules) {
-            auto path = directory / L"lib" / module.name;
-            if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES)
-                paths.push_back(path.wstring());
-        }
-        if (paths.empty())
-            return S_OK;
+    HRESULT Files(const std::vector<std::filesystem::path>& paths) {
         std::vector<const wchar_t*> names;
         for (auto& path : paths)
             names.push_back(path.c_str());
@@ -118,47 +110,66 @@ private:
     bool m_open = false, m_shutdown = false, m_registered = false;
 };
 
-HRESULT FindUsers(const std::filesystem::path& directory, std::vector<RM_PROCESS_INFO>& users) {
-    RestartSession session;
-    HRESULT result = session.Open();
-    if (SUCCEEDED(result))
-        result = session.Files(directory);
-    if (SUCCEEDED(result))
-        result = session.Users(users);
-    return result;
-}
+struct ModuleUpdatePlan {
+    std::vector<std::filesystem::path> sources;
+    std::vector<RM_PROCESS_INFO> users;
+
+    HRESULT Inspect(const std::filesystem::path& directory) {
+        std::vector<std::filesystem::path> replaced;
+        for (const auto& module : BundledModules) {
+            auto source = directory / module.name;
+            auto target = directory / L"lib" / module.name;
+            FileDigest expected{}, installed{};
+            HRESULT hr = ModuleFileDigest(source, expected);
+            if (FAILED(hr))
+                return hr;
+            hr = HashFile(target, installed);
+            if (SUCCEEDED(hr)) {
+                if (installed == expected)
+                    continue;
+                replaced.push_back(target);
+            } else if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+                       hr != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)) {
+                return hr;
+            }
+            sources.push_back(source);
+        }
+        if (replaced.empty())
+            return S_OK;
+        RestartSession session;
+        HRESULT hr = session.Open();
+        if (SUCCEEDED(hr))
+            hr = session.Files(replaced);
+        return FAILED(hr) ? hr : session.Users(users);
+    }
+};
 }
 
 HRESULT DescribeModuleUsers(const std::filesystem::path& directory, std::wstring& description) {
     description.clear();
-    std::vector<RM_PROCESS_INFO> users;
-    HRESULT result = FindUsers(directory, users);
+    ModuleUpdatePlan plan;
+    HRESULT result = plan.Inspect(directory);
     if (SUCCEEDED(result))
-        for (const auto& user : users)
+        for (const auto& user : plan.users)
             description += std::wstring(user.strAppName) + L" (PID " +
                            std::to_wstring(user.Process.dwProcessId) + L")\n";
     return result;
 }
 
 HRESULT UpdateModules(const std::filesystem::path& directory) {
-    for (const auto& module : BundledModules) {
-        FileDigest digest{};
-        HRESULT result = ModuleFileDigest(directory / module.name, digest);
-        if (FAILED(result))
-            return result;
-    }
-    std::vector<RM_PROCESS_INFO> users;
-    HRESULT result = FindUsers(directory, users);
+    ModuleUpdatePlan plan;
+    HRESULT result = plan.Inspect(directory);
     if (FAILED(result))
         return result;
+    if (plan.sources.empty())
+        return RefreshModuleHashes(directory / L"lib");
     RestartSession session;
-    if (!users.empty()) {
-        for (const auto& user : users)
-            Log(L"Update requires restart: " + std::wstring(user.strAppName) + L" (PID " +
-                std::to_wstring(user.Process.dwProcessId) + L")");
+    if (!plan.users.empty()) {
+        for (const auto& user : plan.users)
+            Log(L"Update requires restart (PID " + std::to_wstring(user.Process.dwProcessId) + L")");
         result = session.Open();
         if (SUCCEEDED(result))
-            result = session.Processes(users);
+            result = session.Processes(plan.users);
         if (SUCCEEDED(result))
             result = session.Shutdown();
         if (FAILED(result)) {
@@ -166,10 +177,10 @@ HRESULT UpdateModules(const std::filesystem::path& directory) {
             return result;
         }
     }
-    for (const auto& module : BundledModules) {
+    for (const auto& source : plan.sources) {
         std::filesystem::path target;
-        result = PrepareModuleFile(GetCurrentProcessId(), directory / module.name, target);
-        Log(L"Update module " + std::wstring(module.name), result);
+        result = PrepareModuleFile(GetCurrentProcessId(), source, target);
+        Log(L"Update module " + source.filename().wstring(), result);
         if (FAILED(result))
             break;
     }

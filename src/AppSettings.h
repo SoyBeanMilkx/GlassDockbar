@@ -32,7 +32,10 @@ struct AppSettings {
     }
 };
 
-std::filesystem::path ExecutableDirectory();
+std::filesystem::path ExecutablePath();
+inline std::filesystem::path ExecutableDirectory() {
+    return ExecutablePath().parent_path();
+}
 AppSettings LoadSettings(const std::filesystem::path& path);
 void SaveSettings(const std::filesystem::path& path, const AppSettings& settings);
 

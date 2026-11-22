@@ -2,7 +2,7 @@
 #include "material/Appearance.h"
 #include "material/PopupStyle.h"
 #include "module/xaml/GlassBrush.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <commctrl.h>
 

@@ -1,5 +1,5 @@
 #include "TaskbarPosition.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <cmath>
 #include <commctrl.h>
@@ -121,12 +121,14 @@ HRESULT TaskbarPosition::Reposition(Window& state, int previousOffset) {
         return S_OK;
     }
     int top = monitor.bottom - state.height - state.offset;
-    if (rect.top == top && rect.bottom - rect.top == state.height) {
+    const bool hasWidth = rect.right > rect.left;
+    if (hasWidth && rect.top == top && rect.bottom - rect.top == state.height) {
         return S_OK;
     }
+    const RECT& horizontal = hasWidth ? rect : monitor;
     state.positioning = true;
-    BOOL moved = SetWindowPos(state.handle, nullptr, rect.left, top, rect.right - rect.left, state.height,
-                              SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    BOOL moved = SetWindowPos(state.handle, nullptr, horizontal.left, top, horizontal.right - horizontal.left,
+                              state.height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     state.positioning = false;
     return moved ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
@@ -202,8 +204,15 @@ LRESULT CALLBACK TaskbarPosition::WindowProc(HWND window, UINT message, WPARAM w
                 std::abs(bottom + state.offset - monitor.bottom) <= 2 ||
                 std::abs(requestedBottom - monitor.bottom) <= 2 ||
                 std::abs(requestedBottom + state.offset - monitor.bottom) <= 2) {
-                position.x = requested.flags & SWP_NOMOVE ? rect.left : requested.x;
-                position.cx = requested.flags & SWP_NOSIZE ? rect.right - rect.left : requested.cx;
+                if (position.flags & SWP_NOMOVE)
+                    position.x = rect.left;
+                if (position.flags & SWP_NOSIZE)
+                    position.cx = rect.right - rect.left;
+                if (position.cx <= 0) {
+                    const RECT& horizontal = rect.right > rect.left ? rect : monitor;
+                    position.x = horizontal.left;
+                    position.cx = horizontal.right - horizontal.left;
+                }
                 position.cy = state.height;
                 position.y = monitor.bottom - state.height - state.offset;
                 position.flags &= ~(SWP_NOMOVE | SWP_NOSIZE);

@@ -1,22 +1,27 @@
-#include "preview/GlassPreview.h"
 #include "SettingsWindow.h"
 #include "AppSettings.h"
-#include "dialogs/ColorDialog.h"
 #include "EffectController.h"
-#include "app/EffectProcess.h"
-#include "dialogs/LicenseDialog.h"
 #include "Resources.h"
+#include "SettingsFields.h"
 #include "SettingsView.h"
-#include "theme/WallpaperTheme.h"
+#include "app/EffectProcess.h"
 #include "app/ExplorerSession.h"
+#include "app/Startup.h"
+#include "app/diag/Service.h"
 #include "controls/Controls.h"
 #include "controls/Events.h"
+#include "diag/Log.h"
+#include "dialogs/ColorDialog.h"
+#include "dialogs/LicenseDialog.h"
+#include "preview/GlassPreview.h"
+#include "theme/WallpaperTheme.h"
+#include "utils/Error.h"
 #include "utils/Handle.h"
-#include "utils/Logging.h"
 #include <commctrl.h>
 #include <cwchar>
 #include <cwctype>
 #include <dwmapi.h>
+#include <future>
 #include <shellapi.h>
 #include <stdexcept>
 
@@ -36,6 +41,45 @@ public:
     }
 
 private:
+    void RefreshStartup() {
+        using enum startup::Registration;
+        auto status = startup::Read(m_executable, m_registration);
+        HWND toggle = m_view.Find(IDC_STARTUP);
+        EnableWindow(toggle, status == ERROR_SUCCESS);
+        SendMessageW(toggle, BM_SETCHECK, m_registration == Missing ? BST_UNCHECKED : BST_CHECKED, 0);
+        std::wstring hint = L"登录时在后台启用已保存的效果";
+        if (status != ERROR_SUCCESS)
+            hint = L"无法读取启动项 " + ErrorText(HRESULT_FROM_WIN32(status));
+        else if (m_registration == DisabledByWindows)
+            hint = L"已登记，Windows 已禁用此启动项";
+        else if (m_registration == OtherCommand)
+            hint = L"已有其他启动命令，可改用当前程序";
+        else if (m_registration == Current)
+            hint = L"已登记，登录时按系统启动设置运行";
+        SetWindowTextW(m_view.Find(IDC_STARTUP + HintOffset), hint.c_str());
+        SetWindowTextW(m_view.Find(IDC_STARTUP_ACTION),
+                       m_registration == OtherCommand ? L"使用当前路径" : L"系统启动设置");
+    }
+
+    void ChangeStartup(int id) {
+        if (id == IDC_STARTUP_ACTION && m_registration != startup::Registration::OtherCommand) {
+            if (reinterpret_cast<INT_PTR>(ShellExecuteW(m_window, L"open", L"ms-settings:startupapps",
+                                                        nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+                m_view.Notice(L"无法打开 Windows 启动设置", true);
+            return;
+        }
+        bool enabled = id == IDC_STARTUP_ACTION ||
+                       SendMessageW(m_view.Find(IDC_STARTUP), BM_GETCHECK, 0, 0) == BST_CHECKED;
+        auto status = startup::SetEnabled(m_executable, enabled);
+        diag::Write(status ? diag::Level::Error : diag::Level::Info, "startup",
+                    enabled ? "registration.set" : "registration.remove", diag::Code::Win32(status));
+        RefreshStartup();
+        if (status == ERROR_FILENAME_EXCED_RANGE)
+            m_view.Notice(L"启动路径过长，请将程序移到较短的路径后重试", true);
+        else if (status != ERROR_SUCCESS)
+            m_view.Notice(L"无法更改登录启动项 " + ErrorText(HRESULT_FROM_WIN32(status)), true);
+    }
+
     void PickColor(int id) {
         auto value = m_view.Color(id);
         if (auto chosen =
@@ -47,6 +91,14 @@ private:
 
     void Status() {
         m_view.Status(ReadEffectState(), m_view.Dirty(), m_pending, m_controller.Busy());
+        bool detailed = diag::DetailedMode();
+        if (m_detailed != detailed) {
+            m_detailed = detailed;
+            SetWindowTextW(m_view.Find(IDC_DIAG_DETAIL), detailed ? L"停止详细记录" : L"详细记录 5 分钟");
+        }
+        auto exportButton = m_view.Find(IDC_DIAG_EXPORT);
+        if (IsWindowEnabled(exportButton) != !m_report.valid())
+            EnableWindow(exportButton, !m_report.valid());
     }
 
     AppSettings Save() {
@@ -69,7 +121,14 @@ private:
         if (notification == EN_KILLFOCUS)
             m_view.Normalize(id);
         if (id >= IDC_NAV_EFFECTS && id <= IDC_NAV_ABOUT) {
+            if (id == IDC_NAV_LAYOUT)
+                RefreshStartup();
             m_view.SelectPage(id - IDC_NAV_EFFECTS);
+            return;
+        }
+        if (id == IDC_STARTUP || id == IDC_STARTUP_ACTION) {
+            if (notification == BN_CLICKED)
+                ChangeStartup(id);
             return;
         }
         if (id == IDC_DETAILS) {
@@ -98,6 +157,21 @@ private:
             return;
         }
         switch (id) {
+        case IDC_DIAG_DETAIL: {
+            auto hr = diag::DetailedMode(!diag::DetailedMode());
+            m_view.Notice(FAILED(hr) ? L"无法更改诊断模式，请检查程序目录写入权限"
+                                     : L"诊断模式已更新，详细记录最多持续 5 分钟",
+                          FAILED(hr));
+            Status();
+            return;
+        }
+        case IDC_DIAG_EXPORT:
+            if (!m_report.valid()) {
+                m_report = std::async(std::launch::async, [] { return diag::ExportReport(); });
+                m_view.Notice(L"正在整理诊断包…");
+                Status();
+            }
+            return;
         case IDC_LICENSES:
             ShowLicenses(m_window);
             return;
@@ -142,6 +216,10 @@ private:
     }
 
     void Close() {
+        if (m_report.valid()) {
+            m_view.Notice(L"正在导出诊断包，完成后即可关闭窗口");
+            return;
+        }
         if (m_controller.Busy()) {
             m_view.Notice(L"当前操作尚未完成，完成后即可关闭窗口");
             return;
@@ -287,6 +365,10 @@ private:
             if (!self)
                 return FALSE;
             switch (message) {
+            case WM_ACTIVATE:
+                if (LOWORD(wParam) != WA_INACTIVE && !self->m_loading)
+                    self->RefreshStartup();
+                return FALSE;
             case WallpaperTheme::Changed:
                 self->UpdatePalette();
                 return TRUE;
@@ -398,6 +480,12 @@ private:
                     self->RequestWallpaper();
                     return TRUE;
                 }
+                if (self->m_report.valid() &&
+                    self->m_report.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    auto report = self->m_report.get();
+                    self->m_view.Notice(L"诊断包已保存，可在操作详情中查看路径\n" + report.wstring());
+                    self->Status();
+                }
                 if (auto result = self->m_controller.Poll()) {
                     if (result->success && self->m_applying)
                         self->m_pending = false;
@@ -429,8 +517,12 @@ private:
     }
 
     HWND m_window = nullptr;
-    std::filesystem::path m_path = ExecutableDirectory() / L"GlassDockbar.ini";
-    EffectController m_controller{ExecutableDirectory()};
+    const std::filesystem::path m_executable = ExecutablePath();
+    std::filesystem::path m_path = m_executable.parent_path() / L"GlassDockbar.ini";
+    EffectController m_controller{m_executable};
+    startup::Registration m_registration = startup::Registration::Missing;
+    std::future<std::filesystem::path> m_report;
+    bool m_detailed = false;
     SettingsView m_view;
     WallpaperTheme m_wallpaper;
     HMONITOR m_themeMonitor = nullptr;

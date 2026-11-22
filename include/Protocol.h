@@ -14,7 +14,7 @@ namespace glass {
 inline constexpr CLSID TapClsid = {
     0x1575369e, 0x7cb2, 0x4c96, {0xa1, 0x33, 0xe2, 0x9e, 0x64, 0xe8, 0x9b, 0x7d}};
 inline constexpr std::uint32_t ProtocolMagic = 0x47444B31;
-inline constexpr std::uint32_t ProtocolVersion = 81;
+inline constexpr std::uint32_t ProtocolVersion = 82;
 
 enum class Command : std::uint32_t { Enable = 1, Disable, Status, Dump, Observe };
 inline constexpr std::uint32_t ShellGlass = 1;
@@ -29,6 +29,8 @@ struct Request {
     Settings settings;
     SurfaceSettings glass;
     CornerSettings corners;
+    std::uint64_t operation = 0;
+    std::uint64_t parent = 0;
 };
 
 struct Response {
@@ -46,7 +48,7 @@ struct Response {
 };
 
 static_assert(std::is_trivially_copyable_v<Request>);
-static_assert(sizeof(Request) == 184 && sizeof(Response) == 72);
+static_assert(sizeof(Request) == 200 && sizeof(Response) == 72);
 
 inline std::wstring PipeName(DWORD processId) {
     return L"\\\\.\\pipe\\GlassDockbar.v" + std::to_wstring(ProtocolVersion) + L"." +

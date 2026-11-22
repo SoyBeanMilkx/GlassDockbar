@@ -1,5 +1,5 @@
 #include "PositionObserver.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <cmath>
 #include <roapi.h>
 #include <weakreference.h>

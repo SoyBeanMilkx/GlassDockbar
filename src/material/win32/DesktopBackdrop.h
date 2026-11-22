@@ -10,6 +10,7 @@ namespace glass::material::win32 {
 
 class DesktopBackdrop {
 public:
+    ~DesktopBackdrop();
     HRESULT Initialize(ID3D11Device* device, HANDLE stop = nullptr);
     HRESULT Update(HWND host, const RECT& region, HANDLE changed, bool& updated, bool sceneChanged = true,
                    bool matchDisplayRate = false);

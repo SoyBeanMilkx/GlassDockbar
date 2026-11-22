@@ -15,13 +15,14 @@ public:
                   const CornerSettings& corners = {});
     void RequestStop();
     void Wait();
-    void Stop();
+    HRESULT Stop();
     static bool IsRunning();
     static HRESULT Disable();
 
 private:
     Handle m_stop;
     std::thread m_thread;
+    HRESULT m_result = S_OK;
 };
 
 }

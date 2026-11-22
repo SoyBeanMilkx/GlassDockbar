@@ -10,6 +10,23 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(GLASS_REVISION "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(revision)
+        set(GLASS_REVISION "${revision}")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" diff --quiet HEAD
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE modified ERROR_QUIET)
+        if(modified)
+            string(APPEND GLASS_REVISION "-modified")
+        endif()
+    endif()
+endif()
+configure_file(src/diag/BuildInfo.h.in generated/BuildInfo.h @ONLY)
+
 add_library(project_options INTERFACE)
 target_include_directories(project_options INTERFACE include src)
 target_compile_definitions(project_options INTERFACE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
@@ -40,15 +57,30 @@ if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 
 add_library(glass_utils STATIC
+    src/utils/ComTimeout.cpp
     src/utils/Compression.cpp
     src/utils/FileHash.cpp
     src/utils/AppContainer.cpp
-    src/utils/Logging.cpp
+    src/utils/Error.cpp
+    src/diag/Channel.cpp
+    src/diag/Control.cpp
+    src/diag/Format.cpp
+    src/diag/Log.cpp
+    src/diag/LogStore.cpp
     src/utils/Pipe.cpp
     src/utils/Paths.cpp
     src/window/PopupAnchor.cpp
 )
-target_link_libraries(glass_utils PUBLIC project_options PRIVATE advapi32 cabinet)
+target_link_libraries(glass_utils PUBLIC project_options PRIVATE advapi32 cabinet ole32)
+target_include_directories(glass_utils PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+add_library(glass_diag_service STATIC
+    src/app/diag/Service.cpp
+    src/app/diag/Environment.cpp
+    src/app/diag/Report.cpp
+)
+target_link_libraries(glass_diag_service PUBLIC glass_utils PRIVATE dxgi version)
+target_include_directories(glass_diag_service PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 add_executable(PackModule PackModule.cpp)
 target_link_libraries(PackModule PRIVATE glass_utils)
@@ -135,7 +167,7 @@ set_target_properties(GlassExplorerHook PROPERTIES PREFIX "" OUTPUT_NAME "glassE
 target_link_libraries(GlassExplorerHook PRIVATE glass_desktop glass_utils minhook comctl32 ole32 oleaut32 uuid uxtheme)
 add_library(glass_explorer_service STATIC src/app/ExplorerService.cpp src/app/ExplorerMonitor.cpp
     src/app/ModuleFile.cpp src/app/ModuleUpdate.cpp)
-target_link_libraries(glass_explorer_service PUBLIC glass_utils PRIVATE rstrtmgr)
+target_link_libraries(glass_explorer_service PUBLIC glass_utils glass_diag_service PRIVATE rstrtmgr)
 add_executable(GlassExplorer src/app/ExplorerMain.cpp src/AppSettings.cpp)
 target_link_libraries(GlassExplorer PRIVATE glass_explorer_service)
 add_dependencies(GlassExplorer GlassExplorerHook)
@@ -202,15 +234,21 @@ add_executable(GlassDockbar WIN32
     src/main.cpp
     src/app/gui/settings/SettingsWindow.cpp
     src/app/gui/settings/EffectController.cpp src/app/EffectProcess.cpp
+    src/app/Startup.cpp
     src/app/gui/Settings.rc
     src/app/ExplorerSession.cpp
     src/app/ModuleLoader.cpp
     src/AppSettings.cpp
+    src/app/ControllerStop.cpp
     src/app/ShellMonitor.cpp
     src/app/ShellLifecycle.cpp
     src/app/MenuSession.cpp
-    src/material/win32/CaptureService.cpp
 )
+add_library(glass_capture_service STATIC
+    src/material/win32/CaptureService.cpp
+    src/material/win32/SharedFrame.cpp
+)
+target_link_libraries(glass_capture_service PUBLIC glass_desktop)
 add_library(glass_window STATIC
     src/window/DesktopLayout.cpp
     src/window/WindowPolicy.cpp
@@ -218,8 +256,8 @@ add_library(glass_window STATIC
 )
 target_link_libraries(glass_window PUBLIC glass_utils PRIVATE dwmapi)
 target_include_directories(GlassDockbar PRIVATE src/app/gui)
-target_link_libraries(GlassDockbar PRIVATE glass_gui glass_window glass_desktop glass_explorer_service
-    ole32 uuid comctl32 shell32 dwmapi)
+target_link_libraries(GlassDockbar PRIVATE glass_gui glass_window glass_capture_service glass_explorer_service
+    advapi32 ole32 uuid comctl32 shell32 dwmapi)
 set_source_files_properties(src/app/gui/Settings.rc PROPERTIES
     OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/gui/assets/GlassDockbar.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/utils/minhook/LICENSE.txt;${material_colors_root}/LICENSE")
 if(MSVC)
@@ -265,6 +303,7 @@ add_library(glass_taskbar STATIC
     src/module/taskbar/TaskbarInstance.cpp
     src/module/taskbar/DockLayout.cpp
     src/module/taskbar/DockGroup.cpp
+    src/module/taskbar/TaskListWidth.cpp
     src/module/taskbar/DockSurface.cpp
     src/module/taskbar/OverflowSurface.cpp
     src/module/taskbar/TaskbarPosition.cpp
@@ -317,4 +356,9 @@ add_custom_command(TARGET GlassDockbar POST_BUILD
 install(TARGETS GlassDockbar RUNTIME DESTINATION .)
 configure_file(src/utils/minhook/LICENSE.txt MinHook.LICENSE.txt COPYONLY)
 
+option(GLASS_BUILD_TESTS "Build recovery tests" OFF)
+if(GLASS_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/preview/Targets.cmake" OPTIONAL)

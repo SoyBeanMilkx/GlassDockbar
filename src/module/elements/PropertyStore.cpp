@@ -1,5 +1,5 @@
 #include "PropertyStore.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <cmath>
 #include <winstring.h>

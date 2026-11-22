@@ -3,7 +3,7 @@
 #include "UiMetrics.h"
 #include "XamlStyleRules.h"
 #include <ExplorerProtocol.h>
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <atomic>
 #include <string>
 #include <unordered_map>

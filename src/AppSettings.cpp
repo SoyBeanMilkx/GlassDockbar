@@ -71,14 +71,14 @@ GlassSettings ReadGlass(const std::filesystem::path& path, const wchar_t* sectio
 
 }
 
-std::filesystem::path ExecutableDirectory() {
+std::filesystem::path ExecutablePath() {
     std::wstring path(32768, L'\0');
     DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length >= path.size()) {
         throw std::runtime_error("Cannot resolve executable path");
     }
     path.resize(length);
-    return std::filesystem::path(path).parent_path();
+    return std::filesystem::path(std::move(path));
 }
 
 AppSettings LoadSettings(const std::filesystem::path& path) {

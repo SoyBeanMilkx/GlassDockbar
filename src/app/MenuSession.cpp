@@ -69,12 +69,14 @@ HRESULT MenuSession::Start(DWORD explorer, const std::filesystem::path& path, co
     return S_OK;
 }
 
-void MenuSession::Stop() {
+HRESULT MenuSession::Stop() {
+    HRESULT hr = S_OK;
     DWORD process = 0;
     if (m_desktop && GetWindowThreadProcessId(m_desktop, &process) && process == m_process)
-        DisableMenu(m_desktop);
+        hr = DisableMenu(m_desktop);
     m_desktop = nullptr;
     m_process = 0;
+    return hr;
 }
 
 HRESULT MenuSession::Disable() {

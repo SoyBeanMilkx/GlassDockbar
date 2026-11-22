@@ -1,4 +1,5 @@
 #include "UiTasks.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <mutex>
 #include <unordered_map>
@@ -13,6 +14,7 @@ namespace {
 struct Action {
     HWND window;
     std::function<void()> callback;
+    diag::Context context;
 };
 std::mutex mutex;
 std::vector<UiRoute> routes;
@@ -47,7 +49,7 @@ HRESULT Post(DWORD threadId, std::function<void()> action) {
     if (target == routes.end())
         return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     auto id = ++nextAction;
-    actions.emplace(id, Action{target->window, std::move(action)});
+    actions.emplace(id, Action{target->window, std::move(action), diag::Current()});
     if (!PostMessageW(target->window, target->actionMessage, id, 0)) {
         actions.erase(id);
         return HRESULT_FROM_WIN32(GetLastError());
@@ -56,14 +58,17 @@ HRESULT Post(DWORD threadId, std::function<void()> action) {
 }
 void Dispatch(HWND window, std::uintptr_t id) {
     std::function<void()> action;
+    diag::Context context;
     {
         std::lock_guard lock(mutex);
         auto found = actions.find(id);
         if (found == actions.end() || found->second.window != window)
             return;
         action = std::move(found->second.callback);
+        context = found->second.context;
         actions.erase(found);
     }
+    diag::Activity activity(context);
     action();
 }
 } // namespace UiTasks

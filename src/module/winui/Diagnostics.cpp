@@ -1,5 +1,5 @@
 #include "Diagnostics.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <ExplorerProtocol.h>
 
 #include <algorithm>
@@ -197,6 +197,7 @@ public:
             m_site = site;
             ComPtr<IVisualTreeService2> tree;
             HRESULT hr = site->QueryInterface(IID_PPV_ARGS(tree.GetAddressOf()));
+            diag::Interface("IVisualTreeService2", __uuidof(IVisualTreeService2), hr, L"WinUI diagnostics site");
             if (FAILED(hr))
                 return hr;
             Background([tree] {

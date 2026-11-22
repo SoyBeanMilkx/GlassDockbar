@@ -1,7 +1,8 @@
 #include "UiMetrics.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <algorithm>
 #include <array>
+#include <string>
 #include <windows.h>
 
 namespace glass::explorer {

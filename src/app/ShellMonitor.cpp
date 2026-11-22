@@ -1,9 +1,10 @@
 #include "ShellMonitor.h"
 #include "ModuleLoader.h"
 #include "ShellLifecycle.h"
+#include "diag/Log.h"
+#include "diag/Span.h"
 #include "material/win32/CaptureService.h"
 #include "utils/AppContainer.h"
-#include "utils/Logging.h"
 #include "utils/Pipe.h"
 #include <algorithm>
 #include <objbase.h>
@@ -22,7 +23,7 @@ void CALLBACK HostEvent(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG chi
         PostThreadMessageW(GetCurrentThreadId(), ScanMessage, 0, 0);
 }
 
-void Watch(const std::filesystem::path& module, const Request& request, HANDLE stop) {
+HRESULT Watch(const std::filesystem::path& module, const Request& request, HANDLE stop) {
     struct Host {
         DWORD id;
         Handle process;
@@ -53,7 +54,8 @@ void Watch(const std::filesystem::path& module, const Request& request, HANDLE s
                 return false;
             DWORD code = 0;
             GetExitCodeProcess(host.process.Get(), &code);
-            Log(L"Shell host " + std::to_wstring(host.id) + L" exited; code " + std::to_wstring(code));
+            diag::Write(diag::Level::Info, "shell", "host.exit", diag::Code::Exit(code),
+                        L"target_pid=" + std::to_wstring(host.id));
             scan = true;
             return true;
         });
@@ -96,12 +98,13 @@ void Watch(const std::filesystem::path& module, const Request& request, HANDLE s
                     Response response;
                     if (SUCCEEDED(hr))
                         hr = Exchange(host.id, request, response);
-                    host.attached =
-                        SUCCEEDED(hr) || (hr == HRESULT_FROM_WIN32(ERROR_NOT_READY) && response.watching);
+                    host.attached = SUCCEEDED(hr);
                     ++host.attempts;
                     host.retry = GetTickCount64() + 2000;
                     if (host.attached || host.attempts == 5)
-                        Log(L"Shell host " + std::to_wstring(host.id), hr);
+                        Log(L"Shell host " + std::to_wstring(host.id) +
+                                (hr == S_FALSE ? L" watching for panel elements" : L""),
+                            hr);
                 }
                 if (!host.attached && host.attempts < 5)
                     timeout = std::min(timeout, static_cast<DWORD>(2000));
@@ -119,15 +122,20 @@ void Watch(const std::filesystem::path& module, const Request& request, HANDLE s
         UnhookWinEvent(hook);
     Request disable;
     disable.command = Command::Disable;
+    HRESULT restored = S_OK;
     for (auto& host : hosts) {
         if (host.attached && WaitForSingleObject(host.process.Get(), 0) != WAIT_OBJECT_0) {
             WakeShellHost(host.id);
             Response response;
             HRESULT hr = Exchange(host.id, disable, response);
-            if (FAILED(hr))
+            if (FAILED(hr)) {
                 Log(L"Cannot restore shell panels", hr);
+                if (SUCCEEDED(restored))
+                    restored = hr;
+            }
         }
     }
+    return restored;
 }
 } // namespace
 
@@ -180,12 +188,15 @@ HRESULT ShellMonitor::Start(const std::filesystem::path& module, const Request& 
     m_stop.Reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!m_stop)
         return HRESULT_FROM_WIN32(GetLastError());
-    m_thread = std::thread([module, request, stop = m_stop.Get()] {
+    m_result = S_OK;
+    m_thread = std::thread([this, module, request, stop = m_stop.Get()] {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        m_result = hr;
         if (SUCCEEDED(hr)) {
             try {
-                Watch(module, request, stop);
+                m_result = Watch(module, request, stop);
             } catch (...) {
+                m_result = E_FAIL;
                 Log(L"Shell monitor failed", E_FAIL);
             }
             CoUninitialize();
@@ -194,12 +205,14 @@ HRESULT ShellMonitor::Start(const std::filesystem::path& module, const Request& 
     return S_OK;
 }
 
-void ShellMonitor::Stop() {
+HRESULT ShellMonitor::Stop() {
+    diag::Span shutdown("shell", "monitor.stop");
     if (m_stop)
         SetEvent(m_stop.Get());
     if (m_thread.joinable())
         m_thread.join();
     m_stop.Reset();
+    return shutdown.End(std::exchange(m_result, S_OK));
 }
 
 } // namespace glass

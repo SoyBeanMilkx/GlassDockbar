@@ -56,6 +56,7 @@ protected:
     std::array<Transition, 6> motion;
     void Animate(size_t channel, float target, unsigned duration = 160, bool easeOut = false);
     void Repaint();
+    void Render(HDC dc) const;
     void RequestFrame();
     RECT Bounds() const;
     void Focus(HDC dc) const;
@@ -72,7 +73,6 @@ private:
     friend bool PaintNotification(const NMHDR* notification);
     friend void InvalidateControl(HWND window);
     static LRESULT CALLBACK Procedure(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR) noexcept;
-    void Render(HDC dc) const;
     static bool Frame(HWND window, double now);
     bool Tick(double now);
     void Settle();

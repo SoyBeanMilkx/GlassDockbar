@@ -1,7 +1,7 @@
 #include "EffectController.h"
 #include "app/EffectProcess.h"
 #include "app/ModuleUpdate.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <stdexcept>
 #include <system_error>
 
@@ -19,7 +19,7 @@ std::wstring Widen(const char* text) {
 
 } // namespace
 
-EffectController::EffectController(std::filesystem::path directory) : m_directory(std::move(directory)) {}
+EffectController::EffectController(std::filesystem::path executable) : m_executable(std::move(executable)) {}
 
 EffectController::~EffectController() {
     if (m_worker.joinable())
@@ -33,26 +33,30 @@ bool EffectController::Busy() const {
 void EffectController::Begin(Action action, HWND owner) {
     if (Busy())
         return;
-    m_worker = std::thread([this, action, owner] {
+    m_worker = std::thread([this, action, owner, context = diag::NewContext()] {
+        diag::Activity activity(context);
+        diag::Write(diag::Level::Info, "gui", "effect.begin", {},
+                    L"action=" + std::to_wstring(static_cast<unsigned>(action)));
         bool applying = action != Action::Disable;
         bool update = action == Action::Update || action == Action::UpdateElevated;
         Result result{true, applying ? L"配置已保存，效果已启用" : L"效果已停用，系统外观已恢复"};
+        bool stopped = false;
         try {
-            try {
-                RunEffectProcess(m_directory, EffectCommand::Disable);
-            } catch (...) {
-                if (!update)
-                    throw;
-                Log(L"Orderly stop failed; continuing the requested module update", E_FAIL);
-            }
+            RunEffectProcess(m_executable, EffectCommand::Disable);
+            stopped = true;
             if (update)
-                RunEffectProcess(m_directory, EffectCommand::Update, owner, action == Action::UpdateElevated);
+                RunEffectProcess(m_executable, EffectCommand::Update, owner,
+                                 action == Action::UpdateElevated);
             if (applying)
-                RunEffectProcess(m_directory, EffectCommand::Enable);
+                RunEffectProcess(m_executable, EffectCommand::Enable);
         } catch (const std::system_error& error) {
             auto code = error.code();
-            if (code == std::error_code(ERROR_REVISION_MISMATCH, std::system_category()) ||
-                code == std::error_code(ERROR_SHARING_VIOLATION, std::system_category()))
+            if (code == std::error_code(ERROR_TIMEOUT, std::system_category()))
+                result = {false, L"效果控制进程响应超时，操作未完成\n" + Widen(error.what())};
+            else if (!stopped)
+                result = {false, L"停用效果未完成\n" + Widen(error.what())};
+            else if (code == std::error_code(ERROR_REVISION_MISMATCH, std::system_category()) ||
+                     code == std::error_code(ERROR_SHARING_VIOLATION, std::system_category()))
                 result = {false, L"旧版 DLL 正在被占用，需要重启占用进程后更新",
                           applying ? Recovery::Restart : Recovery::None};
             else if (code == std::error_code(ERROR_ACCESS_DENIED, std::system_category()) ||
@@ -75,7 +79,7 @@ void EffectController::Begin(Action action, HWND owner) {
                 result = {false, L"操作未完成：\n" + Widen(error.what())};
             if (result.recovery != Recovery::None) {
                 std::wstring users;
-                if (SUCCEEDED(DescribeModuleUsers(m_directory, users)) && !users.empty())
+                if (SUCCEEDED(DescribeModuleUsers(m_executable.parent_path(), users)) && !users.empty())
                     result.message += L"\n\n占用进程：\n" + users;
             }
         } catch (const std::exception& error) {

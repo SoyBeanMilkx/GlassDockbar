@@ -1,6 +1,6 @@
 #include "SurfaceFrame.h"
 #include "material/Appearance.h"
-#include "utils/Logging.h"
+#include "diag/Log.h"
 #include <array>
 #include <string_view>
 #include <winstring.h>
