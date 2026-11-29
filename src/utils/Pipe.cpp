@@ -68,7 +68,8 @@ HRESULT Transfer(HANDLE pipe, void* data, DWORD size, bool write, DWORD timeout)
     return count == size ? S_OK : HRESULT_FROM_WIN32(ERROR_BAD_LENGTH);
 }
 
-HRESULT Exchange(DWORD processId, const Request& request, Response& response, bool* connected) {
+HRESULT Exchange(DWORD processId, const Request& request, Response& response, bool* connected,
+                 DWORD responseTimeout) {
     diag::Activity activity;
     diag::Span span("ipc", "exchange", processId);
     if (connected)
@@ -102,7 +103,7 @@ HRESULT Exchange(DWORD processId, const Request& request, Response& response, bo
     copy.parent = diag::Current().parent;
     HRESULT result = Transfer(pipe.Get(), &copy, sizeof(copy), true);
     if (SUCCEEDED(result)) {
-        result = Transfer(pipe.Get(), &response, sizeof(response), false, 15000);
+        result = Transfer(pipe.Get(), &response, sizeof(response), false, responseTimeout);
     }
     if (SUCCEEDED(result) && response.magic != ProtocolMagic) {
         return span.End(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));

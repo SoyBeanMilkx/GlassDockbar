@@ -1,7 +1,7 @@
 #include "ContextMenus.h"
+#include "diag/Log.h"
 #include "material/Appearance.h"
 #include "utils/GlassMessage.h"
-#include "diag/Log.h"
 #include <MenuProtocol.h>
 
 extern "C" __declspec(dllexport) LRESULT CALLBACK MenuHook(int code, WPARAM wParam, LPARAM lParam) {
@@ -18,8 +18,7 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK MenuHook(int code, WPARAM wPar
                                reinterpret_cast<LPCWSTR>(&MenuHook), &module);
             try {
                 glass::material::ConfigureComponentGlass(glass::GlassComponent::Menu, settings);
-                glass::Log(L"Desktop context menus attached",
-                           glass::menu::Configure(call->hwnd, module, true));
+                glass::Log(L"Desktop context menus attached", glass::menu::Attach(call->hwnd, module));
             } catch (...) {
                 glass::Log(L"Context menu attachment failed", E_FAIL);
             }

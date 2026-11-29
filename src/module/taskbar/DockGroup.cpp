@@ -51,14 +51,9 @@ HRESULT DockGroup::Initialize() {
         if (roots.empty())
             return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         m_trayRoot = roots.front();
-        hr = GridLayout::Supports(m_trayRoot, m_compactTray);
+        hr = m_trayLayout.Bind(m_trayRoot);
         if (FAILED(hr))
-            return LayoutError("tray.probe.grid", m_trayRoot, hr);
-        if (!m_compactTray) {
-            ElementInfo root;
-            m_trayRoot.Describe(root);
-            diag::Write(diag::Level::Info, "dock.layout", "tray.native", {}, root.type);
-        }
+            return LayoutError("tray.probe.panel", m_trayRoot, hr);
         hr = m_parentLayout.Apply(m_parent, {L"*", L"Auto", std::to_wstring(DockSectionGap), L"Auto", L"*"});
         if (FAILED(hr))
             return LayoutError("group.columns", m_parent, hr);
@@ -151,7 +146,7 @@ HRESULT DockGroup::Apply(const Settings& settings) {
         parentSize.width = allocated.width;
     TrayMetrics metrics;
     metrics.height = std::max(48.0, m_contentHeight);
-    if (m_compactTray) {
+    if (m_trayLayout.Supported()) {
         if (SUCCEEDED(m_weatherResult)) {
             m_weatherResult = m_weather.Apply(m_frame, m_trayRoot, metrics.clock);
             if (FAILED(m_weatherResult)) {

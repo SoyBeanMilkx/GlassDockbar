@@ -382,7 +382,23 @@ private:
                 }
                 return FALSE;
             case WM_SIZE:
+                if (wParam == SIZE_MINIMIZED) {
+                    if (!self->m_minimized) {
+                        self->m_minimized = true;
+                        auto style = GetWindowLongPtrW(window, GWL_STYLE);
+                        SetWindowLongPtrW(window, GWL_STYLE, style & ~WS_CLIPCHILDREN);
+                    }
+                    return TRUE;
+                }
+                if (wParam != SIZE_RESTORED && wParam != SIZE_MAXIMIZED)
+                    return FALSE;
                 self->m_view.Layout();
+                if (self->m_minimized) {
+                    self->m_minimized = false;
+                    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                    auto style = GetWindowLongPtrW(window, GWL_STYLE);
+                    SetWindowLongPtrW(window, GWL_STYLE, style | WS_CLIPCHILDREN);
+                }
                 return TRUE;
             case WM_SETTINGCHANGE:
                 if (wParam != SPI_SETDESKWALLPAPER && wParam != 0)
@@ -428,8 +444,16 @@ private:
                 limits->ptMinTrackSize = {size.right - size.left, size.bottom - size.top};
                 return TRUE;
             }
-            case WM_ERASEBKGND:
+            case WM_ERASEBKGND: {
+                auto dc = reinterpret_cast<HDC>(wParam);
+                RECT area{};
+                GetClientRect(window, &area);
+                SetDCBrushColor(dc, self->m_view.Colors().Background);
+                if (!FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH))))
+                    return FALSE;
+                SetWindowLongPtrW(window, DWLP_MSGRESULT, TRUE);
                 return TRUE;
+            }
             case WM_PAINT: {
                 PAINTSTRUCT paint{};
                 HDC dc = BeginPaint(window, &paint);
@@ -526,7 +550,7 @@ private:
     SettingsView m_view;
     WallpaperTheme m_wallpaper;
     HMONITOR m_themeMonitor = nullptr;
-    bool m_loading = false, m_pending = false, m_applying = false;
+    bool m_loading = false, m_pending = false, m_applying = false, m_minimized = false;
 };
 
 } // namespace

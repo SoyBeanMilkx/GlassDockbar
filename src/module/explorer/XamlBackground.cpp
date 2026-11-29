@@ -104,6 +104,10 @@ void CollectStyles() {
         auto current = xaml.nodes.find(handle);
         if (current != xaml.nodes.end() && current->second.tree == tree) {
             xaml.candidates.erase(handle);
+            if (diag::Enabled(diag::Level::Trace))
+                diag::Write(diag::Level::Trace, "explorer.xaml", "style.match", {},
+                            current->second.type + L"#" + current->second.name + L" properties=" +
+                                std::to_wstring(properties.size()));
             if (!properties.empty())
                 xaml.backgrounds.emplace(handle, std::move(properties));
         }

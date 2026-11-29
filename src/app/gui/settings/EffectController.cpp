@@ -51,14 +51,17 @@ void EffectController::Begin(Action action, HWND owner) {
                 RunEffectProcess(m_executable, EffectCommand::Enable);
         } catch (const std::system_error& error) {
             auto code = error.code();
+            bool conflict = code == std::error_code(ERROR_REVISION_MISMATCH, std::system_category()) ||
+                            code == std::error_code(ERROR_SHARING_VIOLATION, std::system_category());
             if (code == std::error_code(ERROR_TIMEOUT, std::system_category()))
                 result = {false, L"效果控制进程响应超时，操作未完成\n" + Widen(error.what())};
             else if (!stopped)
                 result = {false, L"停用效果未完成\n" + Widen(error.what())};
-            else if (code == std::error_code(ERROR_REVISION_MISMATCH, std::system_category()) ||
-                     code == std::error_code(ERROR_SHARING_VIOLATION, std::system_category()))
-                result = {false, L"旧版 DLL 正在被占用，需要重启占用进程后更新",
-                          applying ? Recovery::Restart : Recovery::None};
+            else if (conflict)
+                result = update
+                             ? Result{false, L"重启更新后仍检测到模块版本或占用冲突\n" + Widen(error.what())}
+                             : Result{false, L"系统宿主仍在使用旧版 DLL，需要重启占用进程后更新",
+                                      Recovery::Restart};
             else if (code == std::error_code(ERROR_ACCESS_DENIED, std::system_category()) ||
                      code == std::errc::permission_denied) {
                 result = {
@@ -77,10 +80,17 @@ void EffectController::Begin(Action action, HWND owner) {
                                  L"相关程序后重试，详细信息见 logs"};
             else
                 result = {false, L"操作未完成：\n" + Widen(error.what())};
-            if (result.recovery != Recovery::None) {
+            if (result.recovery != Recovery::None || (update && conflict)) {
                 std::wstring users;
-                if (SUCCEEDED(DescribeModuleUsers(m_executable.parent_path(), users)) && !users.empty())
+                auto inspection = DescribeModuleUsers(m_executable.parent_path(), users);
+                if (SUCCEEDED(inspection) && !users.empty())
                     result.message += L"\n\n占用进程：\n" + users;
+                else if (result.recovery == Recovery::Restart) {
+                    result.recovery = inspection == E_ACCESSDENIED ? Recovery::Elevate : Recovery::None;
+                    result.message = inspection == E_ACCESSDENIED
+                                         ? L"需要管理员权限确认模块占用进程"
+                                         : L"尚未找到可重启的模块占用进程\n" + Widen(error.what());
+                }
             }
         } catch (const std::exception& error) {
             result = {false, L"操作未完成：\n" + Widen(error.what())};

@@ -37,7 +37,8 @@ private:
     };
     HRESULT Prepare(const BackdropFrame& frame, float radius, BlurCache& cache);
     void Draw(ID3D11PixelShader* shader, ID3D11RenderTargetView* target, UINT width, UINT height,
-              ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* region = nullptr);
+              ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* region = nullptr,
+              ID3D11ShaderResourceView* original = nullptr);
     ComPtr<ID3D11Device> m_device;
     ComPtr<ID3D11DeviceContext> m_context;
     ComPtr<ID3D11VertexShader> m_vertex;

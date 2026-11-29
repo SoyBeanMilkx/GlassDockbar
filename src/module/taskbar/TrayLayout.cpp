@@ -87,7 +87,7 @@ double Width(const Element& element) {
 }
 
 std::vector<StyleRule> TrayStyles(const ElementRegistry& elements, const Element& element, ElementId root,
-                                  const TrayMetrics& metrics) {
+                                  const TrayMetrics& metrics, bool stack) {
     ElementInfo info;
     if (FAILED(element.Describe(info))) {
         return {};
@@ -107,22 +107,28 @@ std::vector<StyleRule> TrayStyles(const ElementRegistry& elements, const Element
     double icons = contentHeight - metrics.clock;
     if (element.Id() == root) {
         auto padding = std::to_wstring(metrics.verticalPadding);
-        return {{L"FrameworkElement.Height", std::to_wstring(metrics.height)},
-                {L"FrameworkElement.VerticalAlignment", L"Top"},
-                {L"FrameworkElement.MinWidth", L"0"},
-                {L"Grid.Padding", std::to_wstring(metrics.horizontalPadding) + L"," + padding + L"," +
-                                      std::to_wstring(metrics.horizontalPadding) + L"," + padding},
-                {L"Grid.BorderThickness", L"0"}};
+        auto insets = std::to_wstring(metrics.horizontalPadding) + L"," + padding;
+        std::vector<StyleRule> styles{
+            {L"FrameworkElement.Height", std::to_wstring(metrics.height)},
+            {L"FrameworkElement.VerticalAlignment", L"Top"},
+            {L"FrameworkElement.MinWidth", L"0"},
+            {stack ? L"StackPanel.Padding" : L"Grid.Padding", insets + L"," + insets},
+            {stack ? L"StackPanel.BorderThickness" : L"Grid.BorderThickness", L"0"}};
+        if (stack) {
+            styles.push_back({L"StackPanel.Orientation", L"Horizontal"});
+            styles.push_back({L"StackPanel.Spacing", L"0"});
+        }
+        return styles;
     }
     bool clock = AncestorNamed(elements, element.Id(), L"NotificationCenterButton") ||
                  AncestorNamed(elements, element.Id(), L"SecondaryClockStack");
     std::vector<StyleRule> styles;
     if (info.parent == root) {
-        styles = {{L"Grid.Row", clock ? L"1" : L"0"},
-                  {L"Grid.Column", L"0"},
-                  {L"Grid.ColumnSpan", L"1"},
-                  {L"Grid.RowSpan", L"1"},
-                  {L"FrameworkElement.HorizontalAlignment", L"Left"}};
+        if (!stack) {
+            styles = {{L"Grid.Row", clock ? L"1" : L"0"}, {L"Grid.Column", L"0"},
+                      {L"Grid.ColumnSpan", L"1"}, {L"Grid.RowSpan", L"1"}};
+        }
+        styles.push_back({L"FrameworkElement.HorizontalAlignment", L"Left"});
     }
     if (info.type == L"Windows.UI.Xaml.Controls.TextBlock") {
         if (clock) {
@@ -199,6 +205,22 @@ TrayLayout::~TrayLayout() {
         Log(L"Cannot restore tray layout", hr);
 }
 
+HRESULT TrayLayout::Bind(const Element& root) {
+    ElementInfo info;
+    HRESULT hr = root.Describe(info);
+    bool grid = false;
+    if (SUCCEEDED(hr))
+        hr = GridLayout::Supports(root, grid);
+    if (FAILED(hr))
+        return hr;
+    m_panel = grid ? Panel::Grid : Panel::Native;
+    if (!grid && info.type == L"Windows.UI.Xaml.Controls.StackPanel")
+        m_panel = Panel::Stack;
+    diag::Write(diag::Level::Info, "dock.layout", Supported() ? "tray.compact" : "tray.native", {},
+                info.type);
+    return S_OK;
+}
+
 HRESULT TrayLayout::Apply(const Element& root, const TrayMetrics& metrics) {
     for (const auto& scale : m_retiredScales) {
         HRESULT hr = scale->Restore();
@@ -209,9 +231,11 @@ HRESULT TrayLayout::Apply(const Element& root, const TrayMetrics& metrics) {
     HRESULT hr = m_properties.RestoreRetired();
     if (FAILED(hr))
         return LayoutError("tray.restore.properties", root, hr);
-    hr = m_grid.Apply(root, {L"Auto"}, {L"*", std::to_wstring(metrics.clock)});
-    if (FAILED(hr))
-        return LayoutError("tray.rows", root, hr);
+    if (m_panel == Panel::Grid) {
+        hr = m_grid.Apply(root, {L"Auto"}, {L"*", std::to_wstring(metrics.clock)});
+        if (FAILED(hr))
+            return LayoutError("tray.rows", root, hr);
+    }
     if (!m_visibility.property)
         hr = ParseSetter(L"UIElement.Visibility", L"Visible", false, m_visibility);
     if (FAILED(hr))
@@ -219,7 +243,8 @@ HRESULT TrayLayout::Apply(const Element& root, const TrayMetrics& metrics) {
     for (const auto& element : m_elements.Find({L"", L"", root.Id()})) {
         ElementInfo info;
         element.Describe(info);
-        for (const auto& rule : TrayStyles(m_elements, element, root.Id(), metrics)) {
+        auto styles = TrayStyles(m_elements, element, root.Id(), metrics, m_panel == Panel::Stack);
+        for (const auto& rule : styles) {
             bool hold = rule.property == L"TextBlock.FontSize" ||
                         (rule.property == L"FrameworkElement.Width" && rule.value == L"Auto");
             hr = hold ? m_properties.HoldNumber(element, rule.property,
@@ -296,16 +321,19 @@ HRESULT TrayLayout::Arrange(const Element& root, const TrayMetrics& metrics) {
     HRESULT hr = m_properties.Ensure(root, L"FrameworkElement.Width", std::to_wstring(width));
     if (FAILED(hr))
         return LayoutError("tray.width", root, hr);
-    auto place = [&](const Element& element, double x) {
-        return m_properties.Ensure(element, L"FrameworkElement.Margin", std::to_wstring(x) + L",0,0,0");
-    };
     for (unsigned row = 0; row < rows.size(); ++row) {
         double x = 0;
         bool previous = false;
         for (const auto& item : rows[row]) {
             if (row && previous && item.width > 0)
                 x += metrics.footerGap;
-            hr = place(item.element, x);
+            auto margin = std::to_wstring(x) + L",0,0,0";
+            if (m_panel == Panel::Stack) {
+                double icons = metrics.height - 2 * metrics.verticalPadding - metrics.clock;
+                margin = std::to_wstring(x) + L"," + std::to_wstring(row ? icons : 0) + L"," +
+                         std::to_wstring(-x - item.width) + L"," + std::to_wstring(row ? 0 : metrics.clock);
+            }
+            hr = m_properties.Ensure(item.element, L"FrameworkElement.Margin", margin);
             if (FAILED(hr))
                 return LayoutError("tray.item.place", item.element, hr);
             x += item.width;

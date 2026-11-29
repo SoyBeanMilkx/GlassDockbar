@@ -8,6 +8,7 @@
 #include "app/ModuleLoader.h"
 #include "app/ModuleUpdate.h"
 #include "app/ReadySignal.h"
+#include "app/ShellHosts.h"
 #include "app/ShellLifecycle.h"
 #include "app/ShellMonitor.h"
 #include "app/diag/Service.h"
@@ -134,7 +135,7 @@ int Run(int argc, wchar_t** argv) {
             if (FAILED(restored)) {
                 if (SUCCEEDED(cleanup))
                     cleanup = restored;
-                std::wcerr << L"Cannot restore desktop menus: " << ErrorText(restored) << L'\n';
+                std::wcerr << L"Cannot restore context menus: " << ErrorText(restored) << L'\n';
             }
         }
         DWORD processId = FindExplorer();
@@ -295,11 +296,8 @@ int Run(int argc, wchar_t** argv) {
             if (settings.contextMenuGlass) {
                 HRESULT hr = menus.Start(processId, directory / MenuModuleName,
                                          settings.glass[GlassComponent::Menu], settings.corners);
-                if (FAILED(hr)) {
-                    std::wcerr << L"Cannot enable desktop menu glass: " << ErrorText(hr) << L'\n';
-                    record(hr);
-                    break;
-                }
+                if (FAILED(hr))
+                    diag::Write(diag::Level::Warning, "menu", "native.attach", diag::Code::HResult(hr));
             }
             result = dockEnabled ? desktop.Start(settings.desktop) : S_OK;
             if (FAILED(result)) {

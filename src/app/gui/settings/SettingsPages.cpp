@@ -43,7 +43,7 @@ void SettingsPages::Create(HWND content, HWND appearance, const CreateControl& c
                            : id == IDC_DOCK_ENABLED  ? L"关闭后保留系统任务栏"
                            : id == IDC_SHELL_ENABLED ? L"开始、搜索与通知等面板"
                            : id == IDC_EXPLORER      ? L"文件窗口的通透背景"
-                                                     : L"桌面菜单的玻璃背景";
+                                                     : L"桌面右键主菜单与子菜单的玻璃背景";
         Label(label, hint, id, page);
         Add(L"BUTTON", label, id, BS_AUTOCHECKBOX | WS_TABSTOP, page);
     }

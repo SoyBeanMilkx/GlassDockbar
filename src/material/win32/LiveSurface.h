@@ -31,6 +31,7 @@ struct SurfacePlacement {
     bool matchDisplayRate = false;
     // Edge filtering uses physical pixels independently of layout DPI.
     float edgeInset = 0, edgeSoftness = 1;
+    bool opaque = false;
     bool operator==(const SurfacePlacement&) const = default;
 };
 

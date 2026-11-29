@@ -3,11 +3,8 @@
 #include <Protocol.h>
 #include <filesystem>
 #include <thread>
-#include <vector>
 
 namespace glass {
-
-std::vector<DWORD> ShellHosts();
 
 class ShellMonitor {
 public:

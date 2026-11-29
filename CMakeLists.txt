@@ -134,8 +134,13 @@ add_dependencies(glass_desktop glass_shaders)
 target_link_libraries(glass_desktop PUBLIC glass_material glass_utils PRIVATE dxgi dwmapi runtimeobject gdi32 dcomp)
 
 add_library(GlassMenuHook SHARED
-    src/module/shell/MenuEntry.cpp
-    src/module/shell/ContextMenus.cpp
+    src/module/menu/Entry.cpp
+    src/module/menu/ContextMenus.cpp
+    src/module/menu/ModernMenu.cpp
+    src/module/menu/ClassicMenu.cpp
+    src/module/menu/MenuBrush.cpp
+    src/module/menu/ClassicPaint.cpp
+    src/module/menu/ClassicPresentation.cpp
     src/module/winui/DiagnosticsClient.cpp
     src/module/winui/Element.cpp
     src/module/winui/MaterialSurface.cpp
@@ -146,7 +151,7 @@ add_library(GlassMenuHook SHARED
     src/module/winui/PresentationGate.cpp
 )
 set_target_properties(GlassMenuHook PROPERTIES PREFIX "" OUTPUT_NAME "glassMenu")
-target_link_libraries(GlassMenuHook PRIVATE glass_desktop comctl32 ole32 oleaut32 uuid runtimeobject)
+target_link_libraries(GlassMenuHook PRIVATE glass_desktop comctl32 ole32 oleaut32 uuid runtimeobject uxtheme)
 
 add_library(GlassExplorerHook SHARED
     src/window/WindowFrame.cpp
@@ -166,7 +171,7 @@ add_library(GlassExplorerHook SHARED
 set_target_properties(GlassExplorerHook PROPERTIES PREFIX "" OUTPUT_NAME "glassExplorer")
 target_link_libraries(GlassExplorerHook PRIVATE glass_desktop glass_utils minhook comctl32 ole32 oleaut32 uuid uxtheme)
 add_library(glass_explorer_service STATIC src/app/ExplorerService.cpp src/app/ExplorerMonitor.cpp
-    src/app/ModuleFile.cpp src/app/ModuleUpdate.cpp)
+    src/app/ModuleFile.cpp src/app/ModuleUpdate.cpp src/app/LoadedModules.cpp src/app/ShellHosts.cpp)
 target_link_libraries(glass_explorer_service PUBLIC glass_utils glass_diag_service PRIVATE rstrtmgr)
 add_executable(GlassExplorer src/app/ExplorerMain.cpp src/AppSettings.cpp)
 target_link_libraries(GlassExplorer PRIVATE glass_explorer_service)
@@ -356,11 +361,4 @@ add_custom_command(TARGET GlassDockbar POST_BUILD
 install(TARGETS GlassDockbar RUNTIME DESTINATION .)
 configure_file(src/utils/minhook/LICENSE.txt MinHook.LICENSE.txt COPYONLY)
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
-    option(GLASS_BUILD_TESTS "Build recovery tests" OFF)
-    if(GLASS_BUILD_TESTS)
-        enable_testing()
-        add_subdirectory(tests)
-    endif()
-endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/preview/Targets.cmake" OPTIONAL)

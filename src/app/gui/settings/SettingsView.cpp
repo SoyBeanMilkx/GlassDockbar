@@ -13,6 +13,7 @@
 namespace glass::gui {
 namespace {
 
+constexpr int PageHeaderHeight = 100;
 constexpr const wchar_t* Titles[]{L"效果与预览", L"布局与行为", L"关于"};
 constexpr const wchar_t* Subtitles[]{L"选择哪些地方使用玻璃，让桌面保持统一", L"调整轮廓、间距与窗口行为",
                                      L"一块轻盈的玻璃，一张更清爽的桌面"};
@@ -196,7 +197,7 @@ void SettingsView::Layout() {
 }
 
 void SettingsView::LayoutContent() {
-    m_viewTop = m_page == 2 ? 100 : 104 + m_previewHeight + 24;
+    m_viewTop = m_page == 2 ? PageHeaderHeight : 104 + m_previewHeight + 24;
     int viewport = std::max(1, m_height - 104 - m_viewTop);
     Position(m_viewport, Scale(SidebarWidth + Margin), Scale(m_viewTop + TitleBar::Height),
              Scale(m_width - SidebarWidth - 2 * Margin), Scale(viewport));
@@ -272,7 +273,8 @@ void SettingsView::SelectPage(int page) {
     if (m_pageInitialized && page == m_page)
         return;
     if (m_pageInitialized)
-        m_transition.Begin(Rect(SidebarWidth, TitleBar::Height, m_width - SidebarWidth, m_height - 92));
+        m_transition.Begin(Rect(SidebarWidth, TitleBar::Height + PageHeaderHeight, m_width - SidebarWidth,
+                                m_height - PageHeaderHeight - 92));
     m_page = page;
     m_previewTarget = 0;
     SendMessageW(Find(IDC_PREVIEW_TARGET), CB_SETCURSEL, 0, 0);

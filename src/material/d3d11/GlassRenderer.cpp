@@ -61,7 +61,8 @@ HRESULT GlassRenderer::Initialize(ID3D11Device* device) {
 }
 
 void GlassRenderer::Draw(ID3D11PixelShader* shader, ID3D11RenderTargetView* target, UINT width, UINT height,
-                         ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* region) {
+                         ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* region,
+                         ID3D11ShaderResourceView* original) {
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     m_context->RSSetViewports(1, &viewport);
     m_context->RSSetState(m_rasterizer.Get());
@@ -77,11 +78,11 @@ void GlassRenderer::Draw(ID3D11PixelShader* shader, ID3D11RenderTargetView* targ
     m_context->PSSetShader(shader, nullptr, 0);
     m_context->PSSetSamplers(0, 1, m_sampler.GetAddressOf());
     m_context->PSSetConstantBuffers(0, 1, m_constants.GetAddressOf());
-    ID3D11ShaderResourceView* sources[]{source, region};
-    m_context->PSSetShaderResources(0, 2, sources);
+    ID3D11ShaderResourceView* sources[]{source, region, original};
+    m_context->PSSetShaderResources(0, std::size(sources), sources);
     m_context->Draw(3, 0);
-    sources[0] = sources[1] = nullptr;
-    m_context->PSSetShaderResources(0, 2, sources);
+    std::fill(std::begin(sources), std::end(sources), nullptr);
+    m_context->PSSetShaderResources(0, std::size(sources), sources);
     m_context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -186,7 +187,7 @@ HRESULT GlassRenderer::Render(const BackdropFrame& frame, const GlassSurface& su
     Parameters p;
     p.bounds = {surface.x, surface.y, surface.width, surface.height};
     p.radii = surface.radii;
-    p.edge = {surface.edgeInset, surface.edgeSoftness, 0, 0};
+    p.edge = {surface.edgeInset, surface.edgeSoftness, surface.opaque ? 1.f : 0.f, 0};
     p.refraction = {style.refractionHeight, style.refractionAmount, style.depth, style.dispersion};
     p.filter = {style.contrast, style.whitePoint, style.saturation, 1};
     p.tint = style.tint;
@@ -199,7 +200,7 @@ HRESULT GlassRenderer::Render(const BackdropFrame& frame, const GlassSurface& su
     m_context->UpdateSubresource(m_constants.Get(), 0, nullptr, &p, 0, 0);
     Draw(m_glass.Get(), output, width, height,
          style.blurRadius > 0.01f ? m_baseBlur.texture.View() : frame.view.Get(),
-         regional ? m_regionBlur.texture.View() : nullptr);
+         regional ? m_regionBlur.texture.View() : nullptr, surface.opaque ? frame.view.Get() : nullptr);
     return m_device->GetDeviceRemovedReason();
 }
 

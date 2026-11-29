@@ -27,6 +27,7 @@ struct GlassSurface {
     BlurRegion blurRegion{};
     float edgeInset = 0;
     float edgeSoftness = 1;
+    bool opaque = false;
 
     bool IsValid() const {
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||

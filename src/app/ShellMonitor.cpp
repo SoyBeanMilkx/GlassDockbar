@@ -1,5 +1,6 @@
 #include "ShellMonitor.h"
 #include "ModuleLoader.h"
+#include "ShellHosts.h"
 #include "ShellLifecycle.h"
 #include "diag/Log.h"
 #include "diag/Span.h"
@@ -8,7 +9,6 @@
 #include "utils/Pipe.h"
 #include <algorithm>
 #include <objbase.h>
-#include <tlhelp32.h>
 
 namespace glass {
 namespace {
@@ -138,46 +138,6 @@ HRESULT Watch(const std::filesystem::path& module, const Request& request, HANDL
     return restored;
 }
 } // namespace
-
-std::vector<DWORD> ShellHosts() {
-    wchar_t directory[MAX_PATH]{};
-    GetWindowsDirectoryW(directory, std::size(directory));
-    auto modern = std::filesystem::path(directory) / L"System32/ShellHost.exe";
-    auto legacy = std::filesystem::path(directory) /
-                  L"SystemApps/ShellExperienceHost_cw5n1h2txyewy/ShellExperienceHost.exe";
-    auto start =
-        std::filesystem::path(directory) /
-        L"SystemApps/Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy/StartMenuExperienceHost.exe";
-    auto search = std::filesystem::path(directory) /
-                  L"SystemApps/MicrosoftWindows.Client.CBS_cw5n1h2txyewy/SearchHost.exe";
-    const std::filesystem::path expected[]{modern.lexically_normal(), legacy.lexically_normal(),
-                                           start.lexically_normal(), search.lexically_normal()};
-    DWORD session = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-    std::vector<DWORD> result;
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    if (!snapshot || !Process32FirstW(snapshot.Get(), &entry))
-        return result;
-    do {
-        DWORD targetSession = 0;
-        if (std::none_of(
-                std::begin(expected), std::end(expected),
-                [&](const auto& path) { return !_wcsicmp(entry.szExeFile, path.filename().c_str()); }) ||
-            !ProcessIdToSessionId(entry.th32ProcessID, &targetSession) || targetSession != session)
-            continue;
-        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID));
-        wchar_t path[32768]{};
-        DWORD size = std::size(path);
-        if (process && QueryFullProcessImageNameW(process.Get(), 0, path, &size) &&
-            std::any_of(std::begin(expected), std::end(expected), [&](const auto& candidate) {
-                return !_wcsicmp(std::filesystem::path(path).lexically_normal().c_str(), candidate.c_str());
-            }))
-            result.push_back(entry.th32ProcessID);
-    } while (Process32NextW(snapshot.Get(), &entry));
-    return result;
-}
 
 ShellMonitor::~ShellMonitor() {
     Stop();

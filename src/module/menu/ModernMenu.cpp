@@ -1,28 +1,32 @@
-#include "ContextMenus.h"
+#include "ModernMenu.h"
+#include "diag/Log.h"
 #include "material/PopupStyle.h"
 #include "module/winui/Diagnostics.h"
 #include "module/winui/Element.h"
 #include "module/winui/MaterialSurface.h"
 #include "module/winui/PresentationGate.h"
 #include "module/xaml/Callback.h"
-#include "diag/Log.h"
 #include <MenuProtocol.h>
 #include <algorithm>
-#include <commctrl.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 #include <weakreference.h>
 
-namespace glass::menu {
+namespace glass::menu::modern {
 namespace {
 namespace abi = winui::abi;
 using winui::Query;
 constexpr IID LayoutHandlerId{0xc50898f6, 0xc536, 0x5f47, {0x85, 0x83, 0x8b, 0x2c, 0x24, 0x38, 0xa1, 0x3b}};
-class ContextMenus;
-thread_local ContextMenus* current = nullptr;
-LRESULT CALLBACK PresentationHook(int code, WPARAM wParam, LPARAM lParam);
+class ModernMenu;
+thread_local std::unique_ptr<ModernMenu> current;
+
+bool IsPopup(HWND window) {
+    wchar_t name[96]{};
+    return GetClassNameW(window, name, ARRAYSIZE(name)) &&
+           !wcscmp(name, L"Microsoft.UI.Content.PopupWindowSiteBridge");
+}
 
 struct Node {
     InstanceHandle parent = 0;
@@ -53,27 +57,22 @@ struct Surface {
     }
 };
 
-class ContextMenus {
+class ModernMenu {
 public:
-    ContextMenus(HWND desktop, HMODULE module) : m_desktop(desktop), m_module(module), m_gate(desktop) {
-        m_hook = SetWindowsHookExW(WH_CALLWNDPROC, PresentationHook, module, GetCurrentThreadId());
+    ModernMenu(HWND desktop, HMODULE module) : m_desktop(desktop), m_module(module), m_gate(desktop) {
         m_shown = SetWinEventHook(
             EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr,
             [](HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD) {
                 if (!current || object != OBJID_WINDOW || child != CHILDID_SELF)
                     return;
-                wchar_t name[96]{};
-                GetClassNameW(window, name, std::size(name));
-                if (!wcscmp(name, L"Microsoft.UI.Content.PopupWindowSiteBridge")) {
+                if (IsPopup(window)) {
                     winui::Refresh(current->m_module);
                     current->Schedule();
                 }
             },
             GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
     }
-    ~ContextMenus() {
-        if (m_hook)
-            UnhookWindowsHookEx(m_hook);
+    ~ModernMenu() {
         if (m_shown)
             UnhookWinEvent(m_shown);
         m_active->store(false);
@@ -269,7 +268,6 @@ private:
     HWND m_desktop;
     HMODULE m_module;
     HWINEVENTHOOK m_shown = nullptr;
-    HHOOK m_hook = nullptr;
     winui::PresentationGate m_gate;
     std::atomic<bool> m_pending{false};
     std::shared_ptr<std::atomic<bool>> m_active = std::make_shared<std::atomic<bool>>(true);
@@ -278,24 +276,6 @@ private:
     std::unordered_set<InstanceHandle> m_candidates;
     std::unordered_map<InstanceHandle, std::unique_ptr<Surface>> m_surfaces;
 };
-
-LRESULT CALLBACK PresentationHook(int code, WPARAM wParam, LPARAM lParam) {
-    if (code == HC_ACTION && current) {
-        auto call = reinterpret_cast<CWPSTRUCT*>(lParam);
-        if (call->message == WM_WINDOWPOSCHANGING &&
-            (reinterpret_cast<WINDOWPOS*>(call->lParam)->flags & SWP_SHOWWINDOW)) {
-            wchar_t name[96]{};
-            GetClassNameW(call->hwnd, name, std::size(name));
-            if (!wcscmp(name, L"Microsoft.UI.Content.PopupWindowSiteBridge")) {
-                try {
-                    current->Opening(call->hwnd);
-                } catch (...) {
-                }
-            }
-        }
-    }
-    return CallNextHookEx(nullptr, code, wParam, lParam);
-}
 
 class Watcher final : public IVisualTreeServiceCallback2 {
 public:
@@ -345,49 +325,37 @@ IVisualTreeServiceCallback2* CreateWatcher(IVisualTreeService2* tree) {
     return new Watcher(tree);
 }
 
-LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR) {
-    try {
-        if ((message == ControlMessage() && !wParam) || message == WM_NCDESTROY) {
-            RemovePropW(window, WindowProperty);
-            RemoveWindowSubclass(window, Procedure, id);
-            auto previous = std::exchange(current, nullptr);
-            delete previous;
-            winui::Disconnect(CreateWatcher);
-            if (message != WM_NCDESTROY)
-                return S_OK;
-        }
-        if (message == RefreshMessage && current) {
-            current->Update();
-            return 0;
-        }
-        if (message == WM_TIMER && current && current->Tick(wParam))
-            return 0;
-    } catch (...) {
-        Log(L"Context menu update failed", E_FAIL);
-    }
-    return DefSubclassProc(window, message, wParam, lParam);
-}
 }
 
-HRESULT Configure(HWND desktop, HMODULE module, bool enabled) {
-    if (!enabled || current)
+HRESULT Start(HWND desktop, HMODULE module) {
+    if (current)
         return S_OK;
-    if (GetWindowThreadProcessId(desktop, nullptr) != GetCurrentThreadId())
-        return RPC_E_WRONG_THREAD;
-    auto instance = std::make_unique<ContextMenus>(desktop, module);
-    if (!SetWindowSubclass(desktop, Procedure, reinterpret_cast<UINT_PTR>(&Procedure), 0))
-        return HRESULT_FROM_WIN32(GetLastError());
-    if (!SetPropW(desktop, WindowProperty, reinterpret_cast<HANDLE>(1))) {
-        RemoveWindowSubclass(desktop, Procedure, reinterpret_cast<UINT_PTR>(&Procedure));
-        return HRESULT_FROM_WIN32(GetLastError());
-    }
-    current = instance.release();
+    current = std::make_unique<ModernMenu>(desktop, module);
     HRESULT hr = winui::Connect(module, CreateWatcher);
-    if (FAILED(hr)) {
-        RemovePropW(desktop, WindowProperty);
-        RemoveWindowSubclass(desktop, Procedure, reinterpret_cast<UINT_PTR>(&Procedure));
-        delete std::exchange(current, nullptr);
-    }
+    if (FAILED(hr))
+        current.reset();
     return hr;
+}
+
+void Stop() {
+    if (current) {
+        current.reset();
+        winui::Disconnect(CreateWatcher);
+    }
+}
+
+void Opening(HWND desktop, HMODULE module, HWND window) {
+    if (IsPopup(window) && SUCCEEDED(Start(desktop, module)))
+        current->Opening(window);
+}
+
+bool Dispatch(UINT message, WPARAM argument) {
+    if (!current)
+        return false;
+    if (message == RefreshMessage) {
+        current->Update();
+        return true;
+    }
+    return message == WM_TIMER && current->Tick(argument);
 }
 }

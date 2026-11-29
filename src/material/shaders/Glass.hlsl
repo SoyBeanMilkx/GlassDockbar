@@ -3,6 +3,7 @@
 
 Texture2D backdrop : register(t0);
 Texture2D regionBackdrop : register(t1);
+Texture2D originalBackdrop : register(t2);
 SamplerState linearClamp : register(s0);
 
 cbuffer Parameters : register(b0) {
@@ -45,10 +46,14 @@ float3 FromLinear(float3 color) {
                   color.b <= 0.0031308 ? color.b * 12.92 : 1.055 * pow(color.b, 1.0 / 2.4) - 0.055);
 }
 
-float3 SampleContent(float2 pixel, float blend) {
+float2 BackdropUV(float2 pixel) {
     float2 uv = (pixel + bounds.xy - source.zw) / source.xy;
     float2 edge = 0.5 / source.xy;
-    uv = clamp(uv, edge, 1 - edge);
+    return clamp(uv, edge, 1 - edge);
+}
+
+float3 SampleContent(float2 pixel, float blend) {
+    float2 uv = BackdropUV(pixel);
     float3 color = backdrop.Sample(linearClamp, uv).rgb;
     [branch] if (blend > 0) {
         color = lerp(color, regionBackdrop.Sample(linearClamp, uv).rgb, blend);
@@ -67,7 +72,7 @@ float4 Glass(Vertex input) : SV_TARGET {
     float2 derivative = gradSdRoundedRect(centered, halfSize, radius) * float2(ddx(pixel.x), ddy(pixel.y));
     float coverage = pixelCoverage(distance + edgeFilter.x, derivative * edgeFilter.y);
     if (coverage <= 0) {
-        return 0;
+        return edgeFilter.z > 0 ? float4(originalBackdrop.Sample(linearClamp, BackdropUV(pixel)).rgb, 1) : 0;
     }
 
     float shadeDistance = min(distance, -0.001);
@@ -102,6 +107,8 @@ float4 Glass(Vertex input) : SV_TARGET {
     color = (color - 0.5) * (1 + filterParams.x) + 0.5;
     color = lerp(color, tint.rgb, tint.a);
     color = applyGlassLighting(color, distance, gradient, refraction.x, derivative, lighting, light);
+    if (edgeFilter.z > 0 && coverage < 1)
+        return float4(lerp(originalBackdrop.Sample(linearClamp, BackdropUV(pixel)).rgb, saturate(color), coverage), 1);
     return float4(saturate(color) * coverage, coverage);
 }
 

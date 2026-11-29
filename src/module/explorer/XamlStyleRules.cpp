@@ -14,6 +14,25 @@ bool IsBackground(std::wstring_view name) {
             return true;
     return false;
 }
+
+bool CommandBarBackground(const XamlNode& element, const XamlNodes& nodes) {
+    if (!element.type.ends_with(L".Grid"))
+        return false;
+    auto parent = nodes.find(element.parent);
+    if (parent == nodes.end())
+        return false;
+    if (parent->second.type == L"FileExplorerExtensions.CommandBarControl" ||
+        parent->second.type == L"FileExplorerExtensions.CommandBarControl_Wave1")
+        return true;
+    if (element.name == L"ContentRoot" && parent->second.name == L"LayoutRoot" &&
+        parent->second.type.ends_with(L".Grid"))
+        parent = nodes.find(parent->second.parent);
+    else if (element.name != L"LayoutRoot")
+        return false;
+    return parent != nodes.end() && parent->second.type.ends_with(L".CommandBar") &&
+           (parent->second.name == L"FileExplorerCommandBar" ||
+            parent->second.name == L"FileExplorerSecondaryCommandBar");
+}
 }
 
 bool IsStyleCandidate(const XamlNode& node) {
@@ -30,7 +49,7 @@ std::vector<XamlStyle> StylesFor(InstanceHandle handle, const XamlNodes& nodes) 
         return {};
     const auto& element = found->second;
     auto parent = nodes.find(element.parent);
-    if (IsBackground(element.name))
+    if (IsBackground(element.name) || CommandBarBackground(element, nodes))
         return {{L"Background"}};
     if (element.type.ends_with(L".Grid") && parent != nodes.end() &&
         parent->second.type == L"FileExplorerExtensions.GalleryViewControl")

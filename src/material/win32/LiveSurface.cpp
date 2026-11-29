@@ -63,6 +63,7 @@ GlassSurface SurfaceFor(const SurfacePlacement& placement, POINT origin, UINT dp
     surface.radii.fill(static_cast<float>(placement.radius * scale));
     surface.edgeInset = placement.edgeInset;
     surface.edgeSoftness = placement.edgeSoftness;
+    surface.opaque = placement.opaque;
     surface.blurRegion = placement.blurRegion;
     surface.blurRegion.x *= scale;
     surface.blurRegion.y *= scale;

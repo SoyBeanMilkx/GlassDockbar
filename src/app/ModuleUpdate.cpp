@@ -1,5 +1,6 @@
 #include "ModuleUpdate.h"
 #include "BundleResources.h"
+#include "LoadedModules.h"
 #include "ModuleFile.h"
 #include "diag/Log.h"
 #include "utils/Handle.h"
@@ -22,12 +23,14 @@ public:
         m_open = result == ERROR_SUCCESS;
         return HRESULT_FROM_WIN32(result);
     }
-    HRESULT Files(const std::vector<std::filesystem::path>& paths) {
+    HRESULT Resources(const std::vector<std::filesystem::path>& paths,
+                      std::vector<RM_UNIQUE_PROCESS>& hosts) {
         std::vector<const wchar_t*> names;
         for (auto& path : paths)
             names.push_back(path.c_str());
-        return HRESULT_FROM_WIN32(RmRegisterResources(m_session, static_cast<UINT>(names.size()),
-                                                      names.data(), 0, nullptr, 0, nullptr));
+        return HRESULT_FROM_WIN32(RmRegisterResources(
+            m_session, static_cast<UINT>(names.size()), names.empty() ? nullptr : names.data(),
+            static_cast<UINT>(hosts.size()), hosts.empty() ? nullptr : hosts.data(), 0, nullptr));
     }
     HRESULT Users(std::vector<RM_PROCESS_INFO>& users) const {
         users.clear();
@@ -116,16 +119,18 @@ struct ModuleUpdatePlan {
 
     HRESULT Inspect(const std::filesystem::path& directory) {
         std::vector<std::filesystem::path> replaced;
-        for (const auto& module : BundledModules) {
+        ModuleDigests expected{};
+        for (size_t i = 0; i < expected.size(); ++i) {
+            const auto& module = BundledModules[i];
             auto source = directory / module.name;
             auto target = directory / L"lib" / module.name;
-            FileDigest expected{}, installed{};
-            HRESULT hr = ModuleFileDigest(source, expected);
+            FileDigest installed{};
+            HRESULT hr = ModuleFileDigest(source, expected[i]);
             if (FAILED(hr))
                 return hr;
             hr = HashFile(target, installed);
             if (SUCCEEDED(hr)) {
-                if (installed == expected)
+                if (installed == expected[i])
                     continue;
                 replaced.push_back(target);
             } else if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
@@ -134,12 +139,14 @@ struct ModuleUpdatePlan {
             }
             sources.push_back(source);
         }
-        if (replaced.empty())
-            return S_OK;
+        std::vector<RM_UNIQUE_PROCESS> hosts;
+        HRESULT hr = FindOutdatedModuleHosts(expected, hosts);
+        if (FAILED(hr) || (replaced.empty() && hosts.empty()))
+            return hr;
         RestartSession session;
-        HRESULT hr = session.Open();
+        hr = session.Open();
         if (SUCCEEDED(hr))
-            hr = session.Files(replaced);
+            hr = session.Resources(replaced, hosts);
         return FAILED(hr) ? hr : session.Users(users);
     }
 };
@@ -161,7 +168,7 @@ HRESULT UpdateModules(const std::filesystem::path& directory) {
     HRESULT result = plan.Inspect(directory);
     if (FAILED(result))
         return result;
-    if (plan.sources.empty())
+    if (plan.users.empty() && plan.sources.empty())
         return RefreshModuleHashes(directory / L"lib");
     RestartSession session;
     if (!plan.users.empty()) {
@@ -185,6 +192,17 @@ HRESULT UpdateModules(const std::filesystem::path& directory) {
             break;
     }
     HRESULT restarted = session.Restart();
-    return FAILED(result) ? result : restarted;
+    if (FAILED(result) || FAILED(restarted))
+        return FAILED(result) ? result : restarted;
+    ModuleUpdatePlan remaining;
+    result = remaining.Inspect(directory);
+    if (FAILED(result))
+        return result;
+    if (!remaining.sources.empty() || !remaining.users.empty()) {
+        for (const auto& user : remaining.users)
+            Log(L"Module update still pending (PID " + std::to_wstring(user.Process.dwProcessId) + L")");
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+    return RefreshModuleHashes(directory / L"lib");
 }
 }
